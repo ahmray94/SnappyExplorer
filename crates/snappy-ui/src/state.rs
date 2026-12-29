@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,9 @@ use snappy_core::{
 };
 use snappy_fs::worker::DirLoadRequest;
 use snappy_fs::{enumerate_drives, known_places, DirWatcher, FsWorker};
+use snappy_index::{
+    FolderSizeRequest, FolderSizeWorker, IndexMode, SearchRequest, SearchWorker,
+};
 use snappy_preview::{
     is_thumb_image_ext, PdfPageBitmap, PreviewContent, PreviewData, PreviewEvent, PreviewJob,
     PreviewWorker, ThumbRequest, ThumbResult, ThumbWorker,
@@ -25,6 +28,8 @@ pub const WM_APP_WATCH_PRIMARY: u32 = 0x8003;
 pub const WM_APP_WATCH_SECONDARY: u32 = 0x8004;
 pub const WM_APP_THUMB_DONE: u32 = 0x8005;
 pub const WM_APP_UPDATE_EVENT: u32 = 0x8006;
+pub const WM_APP_SEARCH_DONE: u32 = 0x8007;
+pub const WM_APP_SIZES_DONE: u32 = 0x8008;
 
 pub const SECONDARY_TAB_ID: u64 = 0;
 
@@ -39,6 +44,7 @@ pub enum InputMode {
     None,
     AddressBar,
     FilterBox,
+    RecursiveSearch,
     Rename(PathBuf),
     NewFolder,
     NewFile,
@@ -47,6 +53,7 @@ pub enum InputMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextAction {
     Open,
+    OpenContainingFolder,
     TogglePreview,
     Copy,
     Cut,
@@ -223,6 +230,12 @@ pub struct Tab {
     pub loading: bool,
     pub error: Option<String>,
     pub generation: u64,
+    pub index_mode: Option<IndexMode>,
+    pub search_query: String,
+    pub search_scanned: usize,
+    pub search_truncated: bool,
+    pub folder_sizes: HashMap<PathBuf, u64>,
+    pub max_item_size: u64,
 }
 
 impl Tab {
@@ -248,7 +261,17 @@ impl Tab {
             loading: true,
             error: None,
             generation: 0,
+            index_mode: None,
+            search_query: String::new(),
+            search_scanned: 0,
+            search_truncated: false,
+            folder_sizes: HashMap::new(),
+            max_item_size: 0,
         }
+    }
+
+    pub fn recompute_max_size(&mut self) {
+        self.max_item_size = self.entries.iter().map(|e| e.size).max().unwrap_or(0);
     }
 
     pub fn apply_sort_and_filter(&mut self) {
@@ -398,6 +421,8 @@ pub struct AppState {
     pub secondary_tab: Tab,
 
     pub fs_worker: FsWorker,
+    pub search_worker: SearchWorker,
+    pub size_worker: FolderSizeWorker,
     pub primary_watcher: Option<DirWatcher>,
     pub secondary_watcher: Option<DirWatcher>,
 
@@ -505,6 +530,8 @@ impl AppState {
             active_pane: PaneId::Primary,
             secondary_tab,
             fs_worker: FsWorker::spawn(),
+            search_worker: SearchWorker::spawn(),
+            size_worker: FolderSizeWorker::spawn(),
             primary_watcher: None,
             secondary_watcher: None,
             preview_worker: PreviewWorker::spawn(),
@@ -690,6 +717,8 @@ impl AppState {
             self.config.sidebar_width,
             self.config.dual_pane,
             self.config.dual_split_ratio,
+            self.tabs[self.active_tab].index_mode.is_some(),
+            self.secondary_tab.index_mode.is_some(),
             self.config.view_mode,
             self.config.show_preview_panel,
             self.config.preview_width,
@@ -899,6 +928,10 @@ impl AppState {
         tab.generation = tab.generation.wrapping_add(1);
         tab.loading = true;
         tab.error = None;
+        tab.index_mode = None;
+        tab.search_query.clear();
+        tab.folder_sizes.clear();
+        tab.max_item_size = 0;
         let req = DirLoadRequest {
             tab_id: tab.id,
             generation: tab.generation,
@@ -908,6 +941,138 @@ impl AppState {
             notify_msg: WM_APP_FS_DONE,
         };
         self.fs_worker.request(req);
+    }
+
+    pub fn start_recursive_search(&mut self, query: String) {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            self.exit_index_mode();
+            return;
+        }
+        let pane = self.active_pane;
+        let show_hidden = self.config.show_hidden;
+        let hwnd_val = self.hwnd.0 as isize;
+        let req = {
+            let tab = self.pane_mut(pane);
+            tab.generation = tab.generation.wrapping_add(1);
+            tab.loading = true;
+            tab.error = None;
+            tab.index_mode = Some(IndexMode::RecursiveSearch);
+            tab.search_query = trimmed.clone();
+            tab.search_scanned = 0;
+            tab.search_truncated = false;
+            tab.scroll_y = 0.0;
+            tab.selected.clear();
+            tab.focused_row = None;
+
+            SearchRequest {
+                tab_id: tab.id,
+                generation: tab.generation,
+                root: tab.path.clone(),
+                query: trimmed,
+                mode: IndexMode::RecursiveSearch,
+                show_hidden,
+                notify_hwnd: hwnd_val,
+                notify_msg: WM_APP_SEARCH_DONE,
+            }
+        };
+        self.search_worker.request(req);
+    }
+
+    pub fn toggle_flat_view(&mut self) {
+        let pane = self.active_pane;
+        if self.pane(pane).index_mode == Some(IndexMode::FlatView) {
+            self.exit_index_mode();
+            return;
+        }
+        let show_hidden = self.config.show_hidden;
+        let hwnd_val = self.hwnd.0 as isize;
+        let req = {
+            let tab = self.pane_mut(pane);
+            tab.generation = tab.generation.wrapping_add(1);
+            tab.loading = true;
+            tab.error = None;
+            tab.index_mode = Some(IndexMode::FlatView);
+            tab.search_query.clear();
+            tab.search_scanned = 0;
+            tab.search_truncated = false;
+            tab.scroll_y = 0.0;
+            tab.selected.clear();
+            tab.focused_row = None;
+
+            SearchRequest {
+                tab_id: tab.id,
+                generation: tab.generation,
+                root: tab.path.clone(),
+                query: String::new(),
+                mode: IndexMode::FlatView,
+                show_hidden,
+                notify_hwnd: hwnd_val,
+                notify_msg: WM_APP_SEARCH_DONE,
+            }
+        };
+        self.search_worker.request(req);
+    }
+
+    pub fn exit_index_mode(&mut self) {
+        self.search_worker.cancel();
+        let pane = self.active_pane;
+        self.trigger_load_pane(pane);
+    }
+
+    pub fn toggle_folder_sizes(&mut self) {
+        self.config.show_folder_sizes = !self.config.show_folder_sizes;
+        self.config.save();
+        if self.config.show_folder_sizes {
+            self.show_toast("Inline folder sizes enabled — calculating…");
+            self.request_folder_sizes_for_pane(self.active_pane);
+        } else {
+            self.size_worker.cancel();
+            for tab in &mut self.tabs {
+                tab.folder_sizes.clear();
+                for e in &mut tab.entries {
+                    if e.is_dir {
+                        e.size = 0;
+                    }
+                }
+                tab.recompute_max_size();
+            }
+            self.secondary_tab.folder_sizes.clear();
+            for e in &mut self.secondary_tab.entries {
+                if e.is_dir {
+                    e.size = 0;
+                }
+            }
+            self.secondary_tab.recompute_max_size();
+            self.show_toast("Inline folder sizes disabled");
+        }
+    }
+
+    pub fn request_folder_sizes_for_pane(&mut self, pane: PaneId) {
+        if !self.config.show_folder_sizes {
+            return;
+        }
+        let hwnd_val = self.hwnd.0 as isize;
+        let tab = self.pane(pane);
+        if tab.index_mode.is_some() {
+            return;
+        }
+        let folders: Vec<PathBuf> = tab
+            .entries
+            .iter()
+            .filter(|e| e.is_dir && !e.is_symlink)
+            .map(|e| e.path.clone())
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+        self.size_worker.request(FolderSizeRequest {
+            tab_id: tab.id,
+            generation: tab.generation,
+            folders,
+            notify_hwnd: hwnd_val,
+            notify_msg: WM_APP_SIZES_DONE,
+        });
     }
 
     pub fn trigger_load_active(&mut self) {
@@ -1256,14 +1421,18 @@ impl AppState {
 
     pub fn drain_fs_results(&mut self) -> bool {
         let mut updated = false;
+        let mut loaded_panes = Vec::new();
         while let Some(res) = self.fs_worker.try_recv() {
             let target_tab = if res.tab_id == SECONDARY_TAB_ID {
-                Some(&mut self.secondary_tab)
+                Some((PaneId::Secondary, &mut self.secondary_tab))
             } else {
-                self.tabs.iter_mut().find(|t| t.id == res.tab_id)
+                self.tabs
+                    .iter_mut()
+                    .find(|t| t.id == res.tab_id)
+                    .map(|t| (PaneId::Primary, t))
             };
 
-            if let Some(tab) = target_tab {
+            if let Some((pid, tab)) = target_tab {
                 if res.generation == tab.generation {
                     tab.loading = false;
                     tab.load_ms = res.elapsed_ms;
@@ -1271,14 +1440,17 @@ impl AppState {
                         Ok(entries) => {
                             tab.entries = entries;
                             tab.error = None;
+                            tab.recompute_max_size();
                             tab.apply_sort_and_filter();
                             if !tab.filtered.is_empty() && tab.focused_row.is_none() {
                                 tab.focused_row = Some(0);
                             }
+                            loaded_panes.push(pid);
                         }
                         Err(e) => {
                             tab.entries.clear();
                             tab.filtered.clear();
+                            tab.max_item_size = 0;
                             tab.error = Some(e);
                         }
                     }
@@ -1287,7 +1459,73 @@ impl AppState {
             }
         }
         if updated {
+            if self.config.show_folder_sizes {
+                if let Some(&pid) = loaded_panes.last() {
+                    self.request_folder_sizes_for_pane(pid);
+                }
+            }
             self.request_preview_for_focused();
+        }
+        updated
+    }
+
+    pub fn drain_search_results(&mut self) -> bool {
+        let mut updated = false;
+        while let Some(res) = self.search_worker.try_recv() {
+            let target_tab = if res.tab_id == SECONDARY_TAB_ID {
+                Some(&mut self.secondary_tab)
+            } else {
+                self.tabs.iter_mut().find(|t| t.id == res.tab_id)
+            };
+            if let Some(tab) = target_tab {
+                if res.generation == tab.generation {
+                    tab.loading = false;
+                    tab.load_ms = res.elapsed_ms;
+                    tab.entries = res.entries;
+                    tab.search_scanned = res.scanned_items;
+                    tab.search_truncated = res.truncated;
+                    tab.index_mode = Some(res.mode);
+                    tab.error = None;
+                    tab.recompute_max_size();
+                    tab.apply_sort_and_filter();
+                    tab.focused_row = if tab.filtered.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    };
+                    updated = true;
+                }
+            }
+        }
+        if updated {
+            self.request_preview_for_focused();
+        }
+        updated
+    }
+
+    pub fn drain_size_results(&mut self) -> bool {
+        let mut updated = false;
+        while let Some(batch) = self.size_worker.try_recv() {
+            let target_tab = if batch.tab_id == SECONDARY_TAB_ID {
+                Some(&mut self.secondary_tab)
+            } else {
+                self.tabs.iter_mut().find(|t| t.id == batch.tab_id)
+            };
+            if let Some(tab) = target_tab {
+                if batch.generation == tab.generation && tab.index_mode.is_none() {
+                    for (path, bytes) in batch.updates {
+                        tab.folder_sizes.insert(path.clone(), bytes);
+                        if let Some(entry) = tab.entries.iter_mut().find(|e| e.path == path) {
+                            entry.size = bytes;
+                        }
+                    }
+                    tab.recompute_max_size();
+                    if tab.sort_col == SortColumn::Size {
+                        tab.apply_sort_and_filter();
+                    }
+                    updated = true;
+                }
+            }
         }
         updated
     }
@@ -1335,6 +1573,15 @@ impl AppState {
                 danger: false,
                 separator_before: false,
             });
+            if self.active().index_mode.is_some() {
+                items.push(ContextMenuItem {
+                    label: "Open Containing Folder",
+                    shortcut: "",
+                    action: ContextAction::OpenContainingFolder,
+                    danger: false,
+                    separator_before: false,
+                });
+            }
             items.push(ContextMenuItem {
                 label: "Toggle Preview",
                 shortcut: "Space",

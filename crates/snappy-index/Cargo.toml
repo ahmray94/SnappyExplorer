@@ -1,0 +1,9 @@
+[package]
+name = "snappy-index"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+snappy-core.workspace = true
+snappy-fs.workspace = true
+windows.workspace = true

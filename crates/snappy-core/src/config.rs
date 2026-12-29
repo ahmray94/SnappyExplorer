@@ -52,6 +52,8 @@ pub struct AppConfig {
     pub show_sidebar: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub show_folder_sizes: bool,
     pub show_preview_panel: bool,
     pub show_perf_hud: bool,
     pub sidebar_width: f32,
@@ -82,6 +84,7 @@ impl Default for AppConfig {
             show_hidden: false,
             show_sidebar: true,
             auto_check_updates: true,
+            show_folder_sizes: false,
             show_preview_panel: true,
             show_perf_hud: true,
             sidebar_width: 216.0,

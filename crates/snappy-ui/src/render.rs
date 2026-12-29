@@ -113,7 +113,7 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
 
     if matches!(
         state.input_mode,
-        InputMode::Rename(_) | InputMode::NewFolder | InputMode::NewFile
+        InputMode::Rename(_) | InputMode::NewFolder | InputMode::NewFile | InputMode::RecursiveSearch
     ) {
         draw_inline_modal(d2d, state, layout);
     }
@@ -576,27 +576,60 @@ fn draw_pane(
 
     if pane_layout.path_strip.h > 0.0 {
         let strip = pane_layout.path_strip;
+        let is_indexed = tab.index_mode.is_some();
         d2d.fill_rect(
             strip,
-            if is_active_pane {
+            if is_indexed {
+                pal.accent_soft
+            } else if is_active_pane {
                 pal.tab_active_bg
             } else {
                 pal.sidebar_bg
             },
         );
-        if is_active_pane {
+        if is_active_pane || is_indexed {
             d2d.fill_rect(RectF::new(strip.x, strip.y, strip.w, 2.0), pal.accent);
         }
-        let path_str = tab.path.display().to_string();
+        let strip_str = match tab.index_mode {
+            Some(snappy_index::IndexMode::RecursiveSearch) => {
+                if tab.loading {
+                    format!("Searching '{}' in {}… (Esc to cancel)", tab.search_query, tab.path.display())
+                } else {
+                    format!(
+                        "Search '{}'  •  {}{} match(es)  •  {} scanned in {:.0} ms  •  Esc to exit",
+                        tab.search_query,
+                        format_count(tab.filtered.len()),
+                        if tab.search_truncated { "+" } else { "" },
+                        format_count(tab.search_scanned),
+                        tab.load_ms
+                    )
+                }
+            }
+            Some(snappy_index::IndexMode::FlatView) => {
+                if tab.loading {
+                    format!("Flattening subfolders in {}… (Esc to cancel)", tab.path.display())
+                } else {
+                    format!(
+                        "Flat View (Branch)  •  {}{} files in {:.0} ms  •  Ctrl+Shift+B or Esc to exit",
+                        format_count(tab.filtered.len()),
+                        if tab.search_truncated { "+" } else { "" },
+                        tab.load_ms
+                    )
+                }
+            }
+            None => tab.path.display().to_string(),
+        };
         d2d.draw_text(
-            &path_str,
+            &strip_str,
             RectF::new(strip.x + 12.0, strip.y + 1.0, (strip.w - 24.0).max(20.0), strip.h - 2.0),
-            if is_active_pane {
+            if is_active_pane || is_indexed {
                 &d2d.font_ui_bold
             } else {
                 &d2d.font_small
             },
-            if is_active_pane {
+            if is_indexed {
+                pal.accent
+            } else if is_active_pane {
                 pal.text_primary
             } else {
                 pal.text_muted
@@ -912,6 +945,30 @@ fn draw_pane(
                             );
                         }
                         SortColumn::Size => {
+                            let show_sizes = state.config.show_folder_sizes;
+                            let folder_computed = entry.is_dir && tab.folder_sizes.contains_key(&entry.path);
+                            let show_bar = (show_sizes || tab.index_mode.is_some())
+                                && tab.max_item_size > 0
+                                && entry.size > 0
+                                && (!entry.is_dir || folder_computed);
+
+                            if show_bar {
+                                let ratio = (entry.size as f64 / tab.max_item_size as f64)
+                                    .clamp(0.02, 1.0) as f32;
+                                let bar_max_w = (col.rect.w - 16.0).max(8.0);
+                                let bar_w = bar_max_w * ratio;
+                                d2d.fill_rounded(
+                                    RectF::new(
+                                        col.rect.x + 6.0 + (bar_max_w - bar_w),
+                                        ry + 5.0,
+                                        bar_w,
+                                        ROW_H - 10.0,
+                                    ),
+                                    3.0,
+                                    pal.accent_soft,
+                                );
+                            }
+
                             if !entry.is_dir {
                                 let size_str = format_bytes(entry.size);
                                 d2d.draw_text(
@@ -924,6 +981,27 @@ fn draw_pane(
                                     ),
                                     &d2d.font_ui_right,
                                     pal.text_secondary,
+                                );
+                            } else if show_sizes {
+                                let size_str = if folder_computed {
+                                    format_bytes(entry.size)
+                                } else {
+                                    "…".to_string()
+                                };
+                                d2d.draw_text(
+                                    &size_str,
+                                    RectF::new(
+                                        col.rect.x + 4.0,
+                                        ry,
+                                        (col.rect.w - 14.0).max(8.0),
+                                        ROW_H,
+                                    ),
+                                    &d2d.font_ui_right,
+                                    if folder_computed {
+                                        pal.accent
+                                    } else {
+                                        pal.text_muted
+                                    },
                                 );
                             }
                         }
@@ -1720,8 +1798,9 @@ fn draw_command_palette(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
 
 fn draw_inline_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
     let pal = state.palette;
-    let modal_w = 420.0f32.min(layout.width - 40.0);
-    let modal_h = 98.0f32;
+    let is_search = state.input_mode == InputMode::RecursiveSearch;
+    let modal_w = (if is_search { 540.0f32 } else { 420.0f32 }).min(layout.width - 40.0);
+    let modal_h = if is_search { 114.0f32 } else { 98.0f32 };
     let modal = RectF::new(
         (layout.width - modal_w) * 0.5,
         layout.toolbar.bottom() + 28.0,
@@ -1736,6 +1815,7 @@ fn draw_inline_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         InputMode::Rename(_) => "Rename Item (Enter to save, Esc to cancel)",
         InputMode::NewFolder => "Create New Folder (Enter to create, Esc to cancel)",
         InputMode::NewFile => "Create New File (Enter to create, Esc to cancel)",
+        InputMode::RecursiveSearch => "Recursive Search in Current Folder (Enter to search, Esc to cancel)",
         _ => "",
     };
     d2d.draw_text(
@@ -1751,6 +1831,15 @@ fn draw_inline_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
 
     let buf_display = format!("{}|", state.input_buf);
     d2d.draw_text(&buf_display, field.inset(10.0, 0.0), &d2d.font_ui, pal.text_primary);
+
+    if is_search {
+        d2d.draw_text(
+            "Filters: ext:pdf,rs   size:>10mb   content:keyword   is:dir / is:file",
+            RectF::new(modal.x + 16.0, modal.y + 84.0, modal.w - 32.0, 18.0),
+            &d2d.font_small,
+            pal.text_muted,
+        );
+    }
 }
 
 fn draw_context_menu(d2d: &D2dContext, state: &AppState, menu: &crate::state::ContextMenu) {

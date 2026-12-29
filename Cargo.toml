@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/snappy-core",
     "crates/snappy-fs",
+    "crates/snappy-index",
     "crates/snappy-shell",
     "crates/snappy-preview",
     "crates/snappy-ui",
@@ -10,12 +11,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 
 [workspace.dependencies]
 snappy-core = { path = "crates/snappy-core" }
 snappy-fs = { path = "crates/snappy-fs" }
+snappy-index = { path = "crates/snappy-index" }
 snappy-shell = { path = "crates/snappy-shell" }
 snappy-preview = { path = "crates/snappy-preview" }
 snappy-ui = { path = "crates/snappy-ui" }

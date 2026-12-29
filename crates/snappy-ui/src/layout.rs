@@ -281,6 +281,8 @@ impl UiLayout {
         sidebar_width: f32,
         dual_pane: bool,
         dual_split_ratio: f32,
+        primary_banner: bool,
+        secondary_banner: bool,
         view_mode: ViewMode,
         show_preview: bool,
         preview_width: f32,
@@ -418,8 +420,15 @@ impl UiLayout {
                 )),
             )
         } else {
+            let _ = secondary_banner;
             (
-                PaneLayout::build(panes_region, false, view_mode, col_configs, primary_scroll_x),
+                PaneLayout::build(
+                    panes_region,
+                    primary_banner,
+                    view_mode,
+                    col_configs,
+                    primary_scroll_x,
+                ),
                 RectF::default(),
                 None,
             )

@@ -38,7 +38,8 @@ use crate::palette::PaletteAction;
 use crate::render;
 use crate::state::{
     AppState, ContextAction, DragMode, InputMode, PaneId, WM_APP_FS_DONE, WM_APP_PREVIEW_DONE,
-    WM_APP_THUMB_DONE, WM_APP_UPDATE_EVENT, WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
+    WM_APP_SEARCH_DONE, WM_APP_SIZES_DONE, WM_APP_THUMB_DONE, WM_APP_UPDATE_EVENT,
+    WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
 };
 
 const TIMER_HUD: usize = 1;
@@ -321,6 +322,20 @@ unsafe extern "system" fn wnd_proc(
             if should_exit {
                 let _ = DestroyWindow(hwnd);
             } else if updated {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_APP_SEARCH_DONE => {
+            if ctrl.state.drain_search_results() {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_APP_SIZES_DONE => {
+            if ctrl.state.drain_size_results() {
                 invalidate(hwnd);
             }
             LRESULT(0)
@@ -913,7 +928,7 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
 
     if matches!(
         ctrl.state.input_mode,
-        InputMode::Rename(_) | InputMode::NewFolder | InputMode::NewFile
+        InputMode::Rename(_) | InputMode::NewFolder | InputMode::NewFile | InputMode::RecursiveSearch
     ) {
         ctrl.state.input_mode = InputMode::None;
         ctrl.state.input_buf.clear();
@@ -1381,6 +1396,12 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
         PaletteAction::ToggleDualPane => ctrl.state.toggle_dual_pane(),
         PaletteAction::ToggleViewMode => ctrl.state.toggle_view_mode(),
         PaletteAction::ToggleSidebar => ctrl.state.toggle_sidebar(),
+        PaletteAction::RecursiveSearch => {
+            ctrl.state.input_mode = InputMode::RecursiveSearch;
+            ctrl.state.input_buf = ctrl.state.active().search_query.clone();
+        }
+        PaletteAction::ToggleFlatView => ctrl.state.toggle_flat_view(),
+        PaletteAction::ToggleFolderSizes => ctrl.state.toggle_folder_sizes(),
         PaletteAction::SwapPanes => ctrl.state.swap_panes(),
         PaletteAction::SwitchActivePane => {
             if ctrl.state.config.dual_pane {
@@ -1440,6 +1461,16 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
 fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: ContextAction) {
     match action {
         ContextAction::Open => open_focused_entry(ctrl),
+        ContextAction::OpenContainingFolder => {
+            if let Some(parent) = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .and_then(|e| e.path.parent().map(|p| p.to_path_buf()))
+            {
+                ctrl.state.navigate_to(parent, true);
+            }
+        }
         ContextAction::TogglePreview => ctrl.state.toggle_preview(),
         ContextAction::Copy | ContextAction::Cut => {
             let paths: Vec<PathBuf> = ctrl
@@ -1638,6 +1669,9 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
                     ctrl.state.navigate_to(target, true);
                 }
                 InputMode::FilterBox => {}
+                InputMode::RecursiveSearch => {
+                    ctrl.state.start_recursive_search(value);
+                }
                 InputMode::Rename(from) => match snappy_shell::rename_item(&from, &value) {
                     Ok(_) => {
                         ctrl.state.show_toast(format!("Renamed to {}", value.trim()));
@@ -1738,6 +1772,15 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         ctrl.state.input_buf = ctrl.state.active().path.display().to_string();
         return true;
     }
+    if ctrl_down && shift_down && vk == b'F' as u16 {
+        ctrl.state.input_mode = InputMode::RecursiveSearch;
+        ctrl.state.input_buf = ctrl.state.active().search_query.clone();
+        return true;
+    }
+    if ctrl_down && shift_down && vk == b'B' as u16 {
+        ctrl.state.toggle_flat_view();
+        return true;
+    }
     if ctrl_down && vk == b'F' as u16 {
         ctrl.state.input_mode = InputMode::FilterBox;
         ctrl.state.input_buf = ctrl.state.active().filter_text.clone();
@@ -1796,6 +1839,10 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
     }
     if alt_down && vk == b'P' as u16 {
         ctrl.state.toggle_preview();
+        return true;
+    }
+    if alt_down && vk == b'S' as u16 {
+        ctrl.state.toggle_folder_sizes();
         return true;
     }
     if alt_down && vk == VK_RETURN.0 {
@@ -1901,6 +1948,10 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
             true
         }
         x if x == VK_ESCAPE.0 => {
+            if ctrl.state.active().index_mode.is_some() {
+                ctrl.state.exit_index_mode();
+                return true;
+            }
             if !ctrl.state.active().filter_text.is_empty() {
                 ctrl.state.active_mut().filter_text.clear();
                 ctrl.state.active_mut().rebuild_filter();
