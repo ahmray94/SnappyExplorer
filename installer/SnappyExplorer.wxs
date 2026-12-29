@@ -1,0 +1,109 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="SnappyExplorer"
+           Manufacturer="SnappyExplorer Contributors"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="A9C4D81E-5B72-4F90-9E12-3D4A8C7B6E10"
+           Scope="perMachine">
+
+    <SummaryInformation Description="SnappyExplorer — Fast, low-resource Windows 11 File Explorer alternative"
+                        Manufacturer="SnappyExplorer Contributors" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Embedded icon for Add/Remove Programs and shortcuts -->
+    <Icon Id="SnappyIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="SnappyIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ahmray94/SnappyExplorer" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/ahmray94/SnappyExplorer/issues" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <ui:WixUI Id="WixUI_InstallDir" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="SnappyExplorer" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="SnappyExplorer" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="B7F219E4-612A-4D80-8E21-6C5F93D1A001">
+        <File Id="SnappyExplorerExe"
+              Name="snappy-explorer.exe"
+              Source="$(var.ExePath)"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="LicenseFile" Guid="B7F219E4-612A-4D80-8E21-6C5F93D1A002">
+        <File Id="LicenseTxt"
+              Name="LICENSE"
+              Source="$(var.LicensePath)"
+              KeyPath="yes" />
+      </Component>
+
+      <!-- Register `snappy-explorer` in Windows App Paths (Win+R launch) -->
+      <Component Id="AppPathRegistration" Guid="B7F219E4-612A-4D80-8E21-6C5F93D1A003">
+        <RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\snappy-explorer.exe">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]snappy-explorer.exe" KeyPath="yes" />
+          <RegistryValue Name="Path" Type="string" Value="[INSTALLFOLDER]" />
+        </RegistryKey>
+      </Component>
+
+      <!-- Optional clean Explorer integration: "Open in SnappyExplorer" on folders -->
+      <Component Id="FolderContextMenu" Guid="B7F219E4-612A-4D80-8E21-6C5F93D1A004">
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\SnappyExplorer">
+          <RegistryValue Type="string" Value="Open in SnappyExplorer" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]snappy-explorer.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\SnappyExplorer\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]snappy-explorer.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\Background\shell\SnappyExplorer">
+          <RegistryValue Type="string" Value="Open in SnappyExplorer" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]snappy-explorer.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\Background\shell\SnappyExplorer\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]snappy-explorer.exe&quot; &quot;%V&quot;" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents">
+      <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="B7F219E4-612A-4D80-8E21-6C5F93D1A005">
+        <Shortcut Id="ApplicationStartMenuShortcut"
+                  Name="SnappyExplorer"
+                  Description="Fast, low-resource Windows 11 File Explorer alternative"
+                  Target="[INSTALLFOLDER]snappy-explorer.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="SnappyIcon.ico" />
+        <RemoveFolder Id="CleanStartMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\SnappyExplorer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="B7F219E4-612A-4D80-8E21-6C5F93D1A006">
+        <Shortcut Id="ApplicationDesktopShortcut"
+                  Name="SnappyExplorer"
+                  Description="Fast, low-resource Windows 11 File Explorer alternative"
+                  Target="[INSTALLFOLDER]snappy-explorer.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="SnappyIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\SnappyExplorer" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="SnappyExplorer" Level="1" ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+
+  </Package>
+</Wix>

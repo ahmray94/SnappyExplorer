@@ -1,0 +1,74 @@
+name: Build & Release Windows Installer (MSI + Portable)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version tag (e.g. v0.2.0)"
+        required: true
+        default: "v0.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Install WiX Toolset v5 & UI extension
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+
+      - name: Build release binary, MSI installer, and Portable ZIP
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart('v')
+          .\scripts\build-release.ps1 -Version $ver
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnappyExplorer-Windows-x64
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/SnappyExplorer-*-x64.msi
+            dist/SnappyExplorer-*-x64-portable.zip
+            dist/SHA256SUMS.txt
+          body: |
+            ## SnappyExplorer for Windows 11 (x64)
+
+            ### Downloads
+            - **Windows Installer (`.msi`)** — Standard per-machine Windows Installer (`Program Files\SnappyExplorer`, Start Menu & Desktop shortcuts, `Open in SnappyExplorer` folder context menu, seamless upgrades & clean uninstall).
+            - **Portable Archive (`.zip`)** — Zero-install portable edition (`portable.flag` included; keeps settings next to the executable).
+            - **`SHA256SUMS.txt`** — SHA-256 checksums for verifying downloads.
+
+            ### Silent / Automated MSI Install
+            ```powershell
+            msiexec /i SnappyExplorer-0.2.0-x64.msi /qn
+            ```

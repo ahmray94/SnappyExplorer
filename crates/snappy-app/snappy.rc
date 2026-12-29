@@ -1,0 +1,33 @@
+1 ICON "../../assets/snappy-explorer.ico"
+#ifndef TARGET_GNU
+1 24 "snappy.manifest"
+#endif
+
+1 VERSIONINFO
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "SnappyExplorer Contributors\0"
+            VALUE "FileDescription", "SnappyExplorer - Fast, Low-Resource Windows 11 File Explorer\0"
+            VALUE "FileVersion", "0.2.0.0\0"
+            VALUE "InternalName", "snappy-explorer.exe\0"
+            VALUE "LegalCopyright", "Copyright (c) 2026 SnappyExplorer Contributors\0"
+            VALUE "OriginalFilename", "snappy-explorer.exe\0"
+            VALUE "ProductName", "SnappyExplorer\0"
+            VALUE "ProductVersion", "0.2.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
