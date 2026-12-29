@@ -1,0 +1,12 @@
+pub mod d2d;
+pub mod layout;
+pub mod palette;
+pub mod render;
+pub mod state;
+pub mod window;
+
+use std::path::PathBuf;
+
+pub fn run_app(initial_path: Option<PathBuf>) -> Result<(), String> {
+    window::run_main_window(initial_path)
+}

@@ -1,0 +1,11 @@
+[package]
+name = "snappy-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "snappy-explorer"
+path = "src/main.rs"
+
+[dependencies]
+snappy-ui.workspace = true

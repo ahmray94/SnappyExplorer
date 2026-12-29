@@ -1,0 +1,8 @@
+[package]
+name = "snappy-fs"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+snappy-core.workspace = true
+windows.workspace = true

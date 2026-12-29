@@ -1,0 +1,1629 @@
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::PathBuf;
+
+use snappy_core::{split_breadcrumbs, ThemeMode};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_5,
+    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
+    GetWindowLongPtrW, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer,
+    SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
+    CW_USEDEFAULT, GWLP_USERDATA, HTCLIENT, IDC_ARROW, IDC_SIZEWE, MSG, SW_SHOW, WM_CHAR,
+    WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN,
+    WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+};
+
+use crate::d2d::D2dContext;
+use crate::layout::{PaneLayout, MAX_COL_W, MIN_COL_W, ROW_H};
+use crate::palette::PaletteAction;
+use crate::render;
+use crate::state::{
+    AppState, ContextAction, DragMode, InputMode, PaneId, WM_APP_FS_DONE, WM_APP_PREVIEW_DONE,
+    WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
+};
+
+const TIMER_HUD: usize = 1;
+
+struct WindowController {
+    d2d: D2dContext,
+    state: AppState,
+}
+
+fn wide_z(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn key_down(vk: u16) -> bool {
+    unsafe { (GetKeyState(vk as i32) as u16 & 0x8000) != 0 }
+}
+
+fn loword_i16(v: isize) -> f32 {
+    (v as u32 & 0xFFFF) as i16 as f32
+}
+
+fn hiword_i16(v: isize) -> f32 {
+    ((v as u32 >> 16) & 0xFFFF) as i16 as f32
+}
+
+fn apply_win11_dwm(hwnd: HWND, mode: ThemeMode) {
+    unsafe {
+        let dark = BOOL(if mode == ThemeMode::Dark { 1 } else { 0 });
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const BOOL).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        );
+
+        let corner = DWMWCP_ROUND.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        let backdrop = DWMSBT_MAINWINDOW.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&backdrop as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+pub fn run_main_window(initial_path: Option<PathBuf>) -> Result<(), String> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+
+    let d2d = D2dContext::new()?;
+    let state = AppState::new(initial_path);
+    let init_w = state.config.window_width;
+    let init_h = state.config.window_height;
+
+    let controller = Box::new(WindowController { d2d, state });
+    let controller_ptr = Box::into_raw(controller);
+
+    let class_name = wide_z("SnappyExplorerMainWindow");
+    let title = wide_z("SnappyExplorer");
+
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            init_w,
+            init_h,
+            None,
+            None,
+            hinstance,
+            Some(controller_ptr.cast()),
+        )
+        .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
+
+        let _ = ShowWindow(hwnd, SW_SHOW);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        CoUninitialize();
+    }
+
+    Ok(())
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CREATE {
+        let cs = &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
+        let ptr = cs.lpCreateParams as *mut WindowController;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+        if !ptr.is_null() {
+            let ctrl = &mut *ptr;
+            ctrl.state.hwnd = hwnd;
+            let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+            ctrl.state.dpi = dpi;
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let scale = dpi / 96.0;
+            ctrl.state.width = (rc.right - rc.left) as f32 / scale;
+            ctrl.state.height = (rc.bottom - rc.top) as f32 / scale;
+            apply_win11_dwm(hwnd, ctrl.state.config.theme);
+            let _ = SetTimer(hwnd, TIMER_HUD, 1000, None);
+            ctrl.state.init_watchers(hwnd);
+            ctrl.state.trigger_load_visible();
+        }
+        return LRESULT(0);
+    }
+
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowController;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let ctrl = &mut *ptr;
+
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+
+        WM_SIZE => {
+            let w_px = (lparam.0 as u32 & 0xFFFF).max(1);
+            let h_px = ((lparam.0 as u32 >> 16) & 0xFFFF).max(1);
+            let scale = ctrl.state.dpi / 96.0;
+            ctrl.state.width = w_px as f32 / scale;
+            ctrl.state.height = h_px as f32 / scale;
+            ctrl.d2d.resize(w_px, h_px, ctrl.state.dpi);
+            let layout = ctrl.state.compute_layout();
+            ctrl.state
+                .pane_mut(PaneId::Primary)
+                .clamp_scroll(layout.primary_pane.viewport.h);
+            ctrl.state.pane_mut(PaneId::Primary).clamp_scroll_x(
+                layout.primary_pane.total_columns_w,
+                layout.primary_pane.viewport.w,
+            );
+            if let Some(sec) = &layout.secondary_pane {
+                ctrl.state
+                    .pane_mut(PaneId::Secondary)
+                    .clamp_scroll(sec.viewport.h);
+                ctrl.state
+                    .pane_mut(PaneId::Secondary)
+                    .clamp_scroll_x(sec.total_columns_w, sec.viewport.w);
+            }
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+
+        WM_SETCURSOR => {
+            if (lparam.0 as u32 & 0xFFFF) == HTCLIENT {
+                let layout = ctrl.state.compute_layout();
+                let (mx, my) = ctrl.state.hover_pos;
+                let want_size_we = matches!(
+                    ctrl.state.drag_mode,
+                    DragMode::SidebarSplit
+                        | DragMode::DualSplit
+                        | DragMode::PreviewSplit
+                        | DragMode::ColumnResize { .. }
+                ) || ctrl.state.hover_col_divider.is_some()
+                    || layout.sidebar_splitter.contains(mx, my)
+                    || (layout.dual_splitter.w > 0.0 && layout.dual_splitter.contains(mx, my))
+                    || (layout.preview_splitter.w > 0.0 && layout.preview_splitter.contains(mx, my));
+                let cursor_id = if want_size_we { IDC_SIZEWE } else { IDC_ARROW };
+                if let Ok(cur) = LoadCursorW(None, cursor_id) {
+                    SetCursor(cur);
+                    return LRESULT(1);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 as u32 & 0xFFFF).max(96) as f32;
+            ctrl.state.dpi = new_dpi;
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let w_px = (rc.right - rc.left).max(1) as u32;
+            let h_px = (rc.bottom - rc.top).max(1) as u32;
+            let scale = new_dpi / 96.0;
+            ctrl.state.width = w_px as f32 / scale;
+            ctrl.state.height = h_px as f32 / scale;
+            ctrl.d2d.resize(w_px, h_px, new_dpi);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let w_px = (rc.right - rc.left).max(1) as u32;
+            let h_px = (rc.bottom - rc.top).max(1) as u32;
+            if ctrl.d2d.ensure_target(hwnd, w_px, h_px, ctrl.state.dpi).is_ok() {
+                let layout = ctrl.state.compute_layout();
+                render::paint(&mut ctrl.d2d, &mut ctrl.state, &layout);
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+
+        WM_TIMER => {
+            if wparam.0 == TIMER_HUD {
+                ctrl.state.ram_mb = snappy_shell::current_process_ram_mb();
+                let expired = ctrl.state.expire_toast();
+                if ctrl.state.config.show_perf_hud || expired {
+                    invalidate(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+
+        WM_APP_FS_DONE => {
+            if ctrl.state.drain_fs_results() {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_APP_PREVIEW_DONE => {
+            if ctrl.state.drain_preview_results() {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_APP_WATCH_PRIMARY => {
+            if let Some(w) = &ctrl.state.primary_watcher {
+                if w.drain_changed().is_some() {
+                    ctrl.state.trigger_load_pane(PaneId::Primary);
+                }
+            }
+            LRESULT(0)
+        }
+
+        WM_APP_WATCH_SECONDARY => {
+            if let Some(w) = &ctrl.state.secondary_watcher {
+                if w.drain_changed().is_some() && ctrl.state.config.dual_pane {
+                    ctrl.state.trigger_load_pane(PaneId::Secondary);
+                }
+            }
+            LRESULT(0)
+        }
+
+        WM_MOUSEMOVE => {
+            let scale = ctrl.state.dpi / 96.0;
+            let x = loword_i16(lparam.0) / scale;
+            let y = hiword_i16(lparam.0) / scale;
+            handle_mouse_move(ctrl, x, y);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+
+        WM_LBUTTONDOWN => {
+            let scale = ctrl.state.dpi / 96.0;
+            let x = loword_i16(lparam.0) / scale;
+            let y = hiword_i16(lparam.0) / scale;
+            handle_left_down(ctrl, hwnd, x, y);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+
+        WM_LBUTTONDBLCLK => {
+            let scale = ctrl.state.dpi / 96.0;
+            let x = loword_i16(lparam.0) / scale;
+            let y = hiword_i16(lparam.0) / scale;
+            handle_left_double_click(ctrl, x, y);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+
+        WM_LBUTTONUP => {
+            let prev = std::mem::replace(&mut ctrl.state.drag_mode, DragMode::None);
+            if prev != DragMode::None {
+                let _ = ReleaseCapture();
+                match prev {
+                    DragMode::ColumnHeaderPending { pane, col_idx, .. } => {
+                        if let Some(col_cfg) = ctrl.state.config.columns.get(col_idx) {
+                            let clicked = col_cfg.kind;
+                            let tab = ctrl.state.pane_mut(pane);
+                            if tab.sort_col == clicked {
+                                tab.sort_dir = tab.sort_dir.toggle();
+                            } else {
+                                tab.sort_col = clicked;
+                                tab.sort_dir = snappy_core::SortDirection::Ascending;
+                            }
+                            tab.apply_sort_and_filter();
+                        }
+                    }
+                    DragMode::ColumnReorder {
+                        col_idx, drop_slot, ..
+                    } => {
+                        ctrl.state.reorder_column(col_idx, drop_slot);
+                    }
+                    DragMode::SidebarSplit
+                    | DragMode::DualSplit
+                    | DragMode::PreviewSplit
+                    | DragMode::ColumnResize { .. } => {
+                        ctrl.state.config.save();
+                    }
+                    DragMode::Scrollbar(_) | DragMode::None => {}
+                }
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_RBUTTONDOWN => {
+            let scale = ctrl.state.dpi / 96.0;
+            let x = loword_i16(lparam.0) / scale;
+            let y = hiword_i16(lparam.0) / scale;
+            handle_right_down(ctrl, x, y);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+
+        WM_MBUTTONDOWN => {
+            let scale = ctrl.state.dpi / 96.0;
+            let x = loword_i16(lparam.0) / scale;
+            let y = hiword_i16(lparam.0) / scale;
+            let layout = ctrl.state.compute_layout();
+            if let Some(t) = layout.tabs.iter().find(|t| t.rect.contains(x, y)) {
+                ctrl.state.close_tab(t.index);
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_XBUTTONDOWN => {
+            let btn = (wparam.0 >> 16) & 0xFFFF;
+            if btn == 1 {
+                ctrl.state.go_back();
+            } else if btn == 2 {
+                ctrl.state.go_forward();
+            }
+            invalidate(hwnd);
+            LRESULT(1)
+        }
+
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16 as i16) as f32 / 120.0;
+            let layout = ctrl.state.compute_layout();
+            let (mx, my) = ctrl.state.hover_pos;
+            if layout.preview_panel.w > 0.0 && layout.preview_panel.contains(mx, my) {
+                let is_pdf = ctrl.state.preview_data.as_ref().is_some_and(|p| {
+                    matches!(p.content, snappy_preview::PreviewContent::PdfPage { .. })
+                });
+                if is_pdf {
+                    if delta < 0.0 {
+                        ctrl.state.preview_step_pdf_page(1);
+                    } else if delta > 0.0 {
+                        ctrl.state.preview_step_pdf_page(-1);
+                    }
+                } else {
+                    ctrl.state.preview_scroll_y =
+                        (ctrl.state.preview_scroll_y - delta * 64.0).max(0.0);
+                }
+            } else {
+                let (pane_id, pane_layout) = pane_at_point(&layout, mx, my);
+                let tab = ctrl.state.pane_mut(pane_id);
+                if key_down(VK_SHIFT.0) {
+                    tab.scroll_x -= delta * 64.0;
+                    tab.clamp_scroll_x(pane_layout.total_columns_w, pane_layout.viewport.w);
+                } else {
+                    tab.scroll_y -= delta * ROW_H * 3.0;
+                    tab.clamp_scroll(pane_layout.viewport.h);
+                }
+            }
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+
+        WM_MOUSEHWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16 as i16) as f32 / 120.0;
+            let layout = ctrl.state.compute_layout();
+            let (mx, my) = ctrl.state.hover_pos;
+            let (pane_id, pane_layout) = pane_at_point(&layout, mx, my);
+            let tab = ctrl.state.pane_mut(pane_id);
+            tab.scroll_x += delta * 64.0;
+            tab.clamp_scroll_x(pane_layout.total_columns_w, pane_layout.viewport.w);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = wparam.0 as u16;
+            if handle_key_down(ctrl, hwnd, vk) {
+                invalidate(hwnd);
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        WM_CHAR => {
+            let ch = char::from_u32(wparam.0 as u32);
+            if let Some(c) = ch {
+                if handle_char(ctrl, c) {
+                    invalidate(hwnd);
+                    return LRESULT(0);
+                }
+            }
+            LRESULT(0)
+        }
+
+        WM_DESTROY => {
+            ctrl.state.save_session();
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Box::from_raw(ptr));
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn invalidate(hwnd: HWND) {
+    unsafe {
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
+fn pane_at_point<'a>(layout: &'a crate::layout::UiLayout, x: f32, y: f32) -> (PaneId, &'a PaneLayout) {
+    if let Some(sec) = &layout.secondary_pane {
+        if sec.area.contains(x, y) {
+            return (PaneId::Secondary, sec);
+        }
+    }
+    (PaneId::Primary, &layout.primary_pane)
+}
+
+fn pane_layout_for<'a>(layout: &'a crate::layout::UiLayout, id: PaneId) -> &'a PaneLayout {
+    match id {
+        PaneId::Secondary => layout
+            .secondary_pane
+            .as_ref()
+            .unwrap_or(&layout.primary_pane),
+        PaneId::Primary => &layout.primary_pane,
+    }
+}
+
+fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
+    ctrl.state.hover_pos = (x, y);
+    let layout = ctrl.state.compute_layout();
+
+    if ctrl.state.cmd_palette.open {
+        let pl = &layout.palette;
+        let scroll_start = if ctrl.state.cmd_palette.selected >= pl.max_visible {
+            ctrl.state.cmd_palette.selected + 1 - pl.max_visible
+        } else {
+            0
+        };
+        if pl.list.contains(x, y) {
+            let slot = ((y - pl.list.y) / pl.row_h).floor() as usize;
+            let idx = scroll_start + slot;
+            if idx < ctrl.state.cmd_palette.filtered.len() {
+                ctrl.state.cmd_palette.hover = Some(idx);
+            } else {
+                ctrl.state.cmd_palette.hover = None;
+            }
+        } else {
+            ctrl.state.cmd_palette.hover = None;
+        }
+        return;
+    }
+
+    match ctrl.state.drag_mode {
+        DragMode::SidebarSplit => {
+            ctrl.state.config.sidebar_width = x.clamp(160.0, 320.0);
+            return;
+        }
+        DragMode::DualSplit => {
+            let rel = (x - layout.panes_region.x) / layout.panes_region.w.max(1.0);
+            ctrl.state.config.dual_split_ratio = rel.clamp(0.25, 0.75);
+            return;
+        }
+        DragMode::PreviewSplit => {
+            ctrl.state.config.preview_width = (ctrl.state.width - x).clamp(240.0, 680.0);
+            return;
+        }
+        DragMode::Scrollbar(pane_id) => {
+            let pl = pane_layout_for(&layout, pane_id);
+            let content_h = ctrl.state.pane(pane_id).filtered.len() as f32 * ROW_H;
+            let max_scroll = (content_h - pl.viewport.h).max(0.0);
+            let pct = ((y - pl.scrollbar_track.y) / pl.scrollbar_track.h.max(1.0)).clamp(0.0, 1.0);
+            ctrl.state.pane_mut(pane_id).scroll_y = pct * max_scroll;
+            return;
+        }
+        DragMode::ColumnResize {
+            col_idx,
+            start_x,
+            start_width,
+        } => {
+            if let Some(col) = ctrl.state.config.columns.get_mut(col_idx) {
+                col.width = (start_width + (x - start_x)).clamp(MIN_COL_W, MAX_COL_W);
+            }
+            let updated = ctrl.state.compute_layout();
+            ctrl.state.pane_mut(PaneId::Primary).clamp_scroll_x(
+                updated.primary_pane.total_columns_w,
+                updated.primary_pane.viewport.w,
+            );
+            if let Some(sec) = &updated.secondary_pane {
+                ctrl.state
+                    .pane_mut(PaneId::Secondary)
+                    .clamp_scroll_x(sec.total_columns_w, sec.viewport.w);
+            }
+            return;
+        }
+        DragMode::ColumnHeaderPending {
+            pane,
+            col_idx,
+            start_x,
+            grab_offset_x,
+        } => {
+            if (x - start_x).abs() > 5.0 {
+                let pl = pane_layout_for(&layout, pane);
+                let drop_slot = compute_drop_slot(&pl.columns, x);
+                ctrl.state.drag_mode = DragMode::ColumnReorder {
+                    pane,
+                    col_idx,
+                    current_x: x,
+                    grab_offset_x,
+                    drop_slot,
+                };
+            }
+            return;
+        }
+        DragMode::ColumnReorder {
+            pane,
+            col_idx,
+            grab_offset_x,
+            ..
+        } => {
+            let pl = pane_layout_for(&layout, pane);
+            let drop_slot = compute_drop_slot(&pl.columns, x);
+            ctrl.state.drag_mode = DragMode::ColumnReorder {
+                pane,
+                col_idx,
+                current_x: x,
+                grab_offset_x,
+                drop_slot,
+            };
+            return;
+        }
+        DragMode::None => {}
+    }
+
+    if let Some(menu) = &mut ctrl.state.context_menu {
+        menu.hovered = None;
+        for i in 0..menu.items.len() {
+            if menu.item_rect(i).contains(x, y) {
+                menu.hovered = Some(i);
+                break;
+            }
+        }
+        return;
+    }
+
+    ctrl.state.hover_tab = layout
+        .tabs
+        .iter()
+        .find(|t| t.rect.contains(x, y))
+        .map(|t| t.index);
+    ctrl.state.hover_place = layout
+        .place_rects
+        .iter()
+        .position(|r| r.contains(x, y));
+    ctrl.state.hover_drive = layout
+        .drive_rects
+        .iter()
+        .position(|r| r.contains(x, y));
+
+    ctrl.state.hover_col_divider = None;
+    ctrl.state.hover_col_header = None;
+    ctrl.state.hover_row = None;
+
+    let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
+        (PaneId::Primary, Some(&layout.primary_pane)),
+        (PaneId::Secondary, layout.secondary_pane.as_ref()),
+    ];
+
+    for (pid, maybe_pl) in check_panes {
+        let Some(pl) = maybe_pl else { continue };
+        if pl.header.contains(x, y) && x <= pl.viewport.right() {
+            if let Some(c) = pl.columns.iter().find(|c| c.resize_handle.contains(x, y)) {
+                ctrl.state.hover_col_divider = Some((pid, c.index));
+            }
+            if let Some(c) = pl.columns.iter().find(|c| c.rect.contains(x, y)) {
+                ctrl.state.hover_col_header = Some((pid, c.index));
+            }
+        } else if pl.viewport.contains(x, y) {
+            let tab = ctrl.state.pane(pid);
+            let row = ((y - pl.viewport.y + tab.scroll_y) / ROW_H).floor() as isize;
+            if row >= 0 && (row as usize) < tab.filtered.len() {
+                ctrl.state.hover_row = Some((pid, row as usize));
+            }
+        }
+    }
+}
+
+fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
+    let layout = ctrl.state.compute_layout();
+
+    // 0. Command Palette clicks
+    if ctrl.state.cmd_palette.open {
+        let pl = &layout.palette;
+        let visible_count = ctrl.state.cmd_palette.filtered.len().min(pl.max_visible).max(1);
+        let modal = crate::layout::RectF::new(
+            pl.modal.x,
+            pl.modal.y,
+            pl.modal.w,
+            56.0 + visible_count as f32 * pl.row_h + 10.0,
+        );
+        if pl.list.contains(x, y) {
+            let scroll_start = if ctrl.state.cmd_palette.selected >= pl.max_visible {
+                ctrl.state.cmd_palette.selected + 1 - pl.max_visible
+            } else {
+                0
+            };
+            let slot = ((y - pl.list.y) / pl.row_h).floor() as usize;
+            let idx = scroll_start + slot;
+            if idx < ctrl.state.cmd_palette.filtered.len() {
+                ctrl.state.cmd_palette.selected = idx;
+                if let Some(action) = ctrl.state.cmd_palette.selected_action() {
+                    ctrl.state.cmd_palette.close();
+                    execute_palette_action(ctrl, hwnd, action);
+                }
+            }
+            return;
+        }
+        if !modal.contains(x, y) {
+            ctrl.state.cmd_palette.close();
+        }
+        return;
+    }
+
+    // 1. Context menu click
+    if let Some(menu) = ctrl.state.context_menu.take() {
+        for i in 0..menu.items.len() {
+            if menu.item_rect(i).contains(x, y) {
+                execute_context_action(ctrl, hwnd, menu.items[i].action);
+                return;
+            }
+        }
+        return;
+    }
+
+    if matches!(
+        ctrl.state.input_mode,
+        InputMode::Rename(_) | InputMode::NewFolder | InputMode::NewFile
+    ) {
+        ctrl.state.input_mode = InputMode::None;
+        ctrl.state.input_buf.clear();
+        return;
+    }
+
+    // Splitters
+    if layout.sidebar_splitter.contains(x, y) {
+        ctrl.state.drag_mode = DragMode::SidebarSplit;
+        unsafe { SetCapture(hwnd) };
+        return;
+    }
+    if layout.dual_splitter.w > 0.0 && layout.dual_splitter.contains(x, y) {
+        ctrl.state.drag_mode = DragMode::DualSplit;
+        unsafe { SetCapture(hwnd) };
+        return;
+    }
+    if layout.preview_splitter.w > 0.0 && layout.preview_splitter.contains(x, y) {
+        ctrl.state.drag_mode = DragMode::PreviewSplit;
+        unsafe { SetCapture(hwnd) };
+        return;
+    }
+
+    // PDF Pager controls inside Preview Panel
+    if layout.preview_panel.w > 0.0
+        && ctrl.state.preview_data.as_ref().is_some_and(|p| {
+            matches!(
+                p.content,
+                snappy_preview::PreviewContent::PdfPage { total_pages, .. } if total_pages > 1
+            )
+        })
+    {
+        if layout.pdf_prev_btn.contains(x, y) {
+            ctrl.state.preview_step_pdf_page(-1);
+            return;
+        }
+        if layout.pdf_next_btn.contains(x, y) {
+            ctrl.state.preview_step_pdf_page(1);
+            return;
+        }
+    }
+
+    // Tabs
+    for t in &layout.tabs {
+        if ctrl.state.tabs.len() > 1 && t.close_rect.contains(x, y) {
+            ctrl.state.close_tab(t.index);
+            return;
+        }
+        if t.rect.contains(x, y) {
+            ctrl.state.active_tab = t.index;
+            ctrl.state.active_pane = PaneId::Primary;
+            if ctrl.state.tabs[t.index].entries.is_empty() && !ctrl.state.tabs[t.index].loading {
+                ctrl.state.trigger_load_pane(PaneId::Primary);
+            }
+            ctrl.state.sync_watchers();
+            ctrl.state.request_preview_for_focused();
+            return;
+        }
+    }
+    if layout.new_tab_btn.contains(x, y) {
+        ctrl.state.new_tab(None);
+        return;
+    }
+
+    // Toolbar buttons
+    if layout.btn_back.contains(x, y) {
+        ctrl.state.go_back();
+        return;
+    }
+    if layout.btn_forward.contains(x, y) {
+        ctrl.state.go_forward();
+        return;
+    }
+    if layout.btn_up.contains(x, y) {
+        ctrl.state.go_up();
+        return;
+    }
+    if layout.btn_refresh.contains(x, y) {
+        ctrl.state.drives = snappy_fs::enumerate_drives();
+        ctrl.state.trigger_load_visible();
+        return;
+    }
+    if layout.btn_new_folder.contains(x, y) {
+        ctrl.state.input_mode = InputMode::NewFolder;
+        ctrl.state.input_buf = "New folder".to_string();
+        return;
+    }
+    if layout.btn_dual_toggle.contains(x, y) {
+        ctrl.state.toggle_dual_pane();
+        return;
+    }
+    if layout.btn_preview_toggle.contains(x, y) {
+        ctrl.state.toggle_preview();
+        return;
+    }
+    if layout.btn_theme_toggle.contains(x, y) {
+        ctrl.state.toggle_theme();
+        apply_win11_dwm(hwnd, ctrl.state.config.theme);
+        return;
+    }
+
+    // Address bar / Breadcrumbs
+    if layout.address_bar.contains(x, y) {
+        if ctrl.state.input_mode != InputMode::AddressBar {
+            let crumbs = split_breadcrumbs(&ctrl.state.active().path);
+            for c in &layout.crumbs {
+                if c.rect.contains(x, y) {
+                    if let Some((_, target)) = crumbs.get(c.index) {
+                        ctrl.state.navigate_to(target.clone(), true);
+                        return;
+                    }
+                }
+            }
+            ctrl.state.input_mode = InputMode::AddressBar;
+            ctrl.state.input_buf = ctrl.state.active().path.display().to_string();
+        }
+        return;
+    }
+
+    // Filter box
+    if layout.filter_box.contains(x, y) {
+        ctrl.state.input_mode = InputMode::FilterBox;
+        ctrl.state.input_buf = ctrl.state.active().filter_text.clone();
+        return;
+    }
+
+    if matches!(
+        ctrl.state.input_mode,
+        InputMode::AddressBar | InputMode::FilterBox
+    ) {
+        ctrl.state.input_mode = InputMode::None;
+    }
+
+    // Sidebar places & drives
+    for (i, r) in layout.place_rects.iter().enumerate() {
+        if r.contains(x, y) {
+            if let Some(p) = ctrl.state.places.get(i).map(|q| q.path.clone()) {
+                ctrl.state.navigate_to(p, true);
+            }
+            return;
+        }
+    }
+    for (i, r) in layout.drive_rects.iter().enumerate() {
+        if r.contains(x, y) {
+            if let Some(p) = ctrl.state.drives.get(i).map(|d| d.root.clone()) {
+                ctrl.state.navigate_to(p, true);
+            }
+            return;
+        }
+    }
+
+    // Check clicks inside Primary or Secondary Pane
+    let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
+        (PaneId::Primary, Some(&layout.primary_pane)),
+        (PaneId::Secondary, layout.secondary_pane.as_ref()),
+    ];
+
+    for (pid, maybe_pl) in check_panes {
+        let Some(pl) = maybe_pl else { continue };
+        if !pl.area.contains(x, y) {
+            continue;
+        }
+
+        // Focus clicked pane
+        let switched = ctrl.state.active_pane != pid;
+        ctrl.state.active_pane = pid;
+
+        if pl.scrollbar_track.contains(x, y) {
+            ctrl.state.drag_mode = DragMode::Scrollbar(pid);
+            unsafe { SetCapture(hwnd) };
+            handle_mouse_move(ctrl, x, y);
+            return;
+        }
+
+        if pl.header.contains(x, y) && x <= pl.viewport.right() {
+            if let Some(col) = pl.columns.iter().find(|c| c.resize_handle.contains(x, y)) {
+                ctrl.state.drag_mode = DragMode::ColumnResize {
+                    col_idx: col.index,
+                    start_x: x,
+                    start_width: col.rect.w,
+                };
+                unsafe { SetCapture(hwnd) };
+                return;
+            }
+            if let Some(col) = pl.columns.iter().find(|c| c.rect.contains(x, y)) {
+                ctrl.state.drag_mode = DragMode::ColumnHeaderPending {
+                    pane: pid,
+                    col_idx: col.index,
+                    start_x: x,
+                    grab_offset_x: x - col.rect.x,
+                };
+                unsafe { SetCapture(hwnd) };
+                return;
+            }
+            return;
+        }
+
+        if pl.viewport.contains(x, y) {
+            let row = ((y - pl.viewport.y + ctrl.state.pane(pid).scroll_y) / ROW_H).floor()
+                as isize;
+            let ctrl_down = key_down(VK_CONTROL.0);
+            let shift_down = key_down(VK_SHIFT.0);
+
+            let tab = ctrl.state.pane_mut(pid);
+            if row >= 0 && (row as usize) < tab.filtered.len() {
+                let r = row as usize;
+                let entry_idx = tab.filtered[r];
+
+                if shift_down {
+                    let anchor = tab.anchor_row.unwrap_or(r);
+                    let (lo, hi) = if anchor <= r { (anchor, r) } else { (r, anchor) };
+                    if !ctrl_down {
+                        tab.selected.clear();
+                    }
+                    for rr in lo..=hi {
+                        tab.selected.insert(tab.filtered[rr]);
+                    }
+                    tab.focused_row = Some(r);
+                } else if ctrl_down {
+                    if !tab.selected.remove(&entry_idx) {
+                        tab.selected.insert(entry_idx);
+                    }
+                    tab.focused_row = Some(r);
+                    tab.anchor_row = Some(r);
+                } else {
+                    tab.selected.clear();
+                    tab.selected.insert(entry_idx);
+                    tab.focused_row = Some(r);
+                    tab.anchor_row = Some(r);
+                }
+                ctrl.state.request_preview_for_focused();
+            } else {
+                tab.selected.clear();
+                tab.focused_row = None;
+            }
+            return;
+        }
+
+        if switched {
+            ctrl.state.request_preview_for_focused();
+        }
+        return;
+    }
+}
+
+fn compute_drop_slot(cols: &[crate::layout::ColumnLayout], x: f32) -> usize {
+    for (i, c) in cols.iter().enumerate() {
+        let mid = c.rect.x + c.rect.w * 0.5;
+        if x < mid {
+            return i;
+        }
+    }
+    cols.len()
+}
+
+fn handle_left_double_click(ctrl: &mut WindowController, x: f32, y: f32) {
+    if ctrl.state.cmd_palette.open {
+        return;
+    }
+    let layout = ctrl.state.compute_layout();
+    let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
+        (PaneId::Primary, Some(&layout.primary_pane)),
+        (PaneId::Secondary, layout.secondary_pane.as_ref()),
+    ];
+
+    for (pid, maybe_pl) in check_panes {
+        let Some(pl) = maybe_pl else { continue };
+        if pl.header.contains(x, y) && x <= pl.viewport.right() {
+            if let Some(col) = pl.columns.iter().find(|c| c.resize_handle.contains(x, y)) {
+                ctrl.state.autofit_column(col.index, pid);
+                let updated = ctrl.state.compute_layout();
+                ctrl.state.pane_mut(PaneId::Primary).clamp_scroll_x(
+                    updated.primary_pane.total_columns_w,
+                    updated.primary_pane.viewport.w,
+                );
+                if let Some(sec) = &updated.secondary_pane {
+                    ctrl.state
+                        .pane_mut(PaneId::Secondary)
+                        .clamp_scroll_x(sec.total_columns_w, sec.viewport.w);
+                }
+                return;
+            }
+        }
+        if pl.viewport.contains(x, y) {
+            ctrl.state.active_pane = pid;
+            let row = ((y - pl.viewport.y + ctrl.state.pane(pid).scroll_y) / ROW_H).floor()
+                as isize;
+            if row >= 0 && (row as usize) < ctrl.state.pane(pid).filtered.len() {
+                open_focused_entry(ctrl);
+            }
+            return;
+        }
+    }
+}
+
+fn handle_right_down(ctrl: &mut WindowController, x: f32, y: f32) {
+    if ctrl.state.cmd_palette.open {
+        ctrl.state.cmd_palette.close();
+        return;
+    }
+    let layout = ctrl.state.compute_layout();
+    let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
+        (PaneId::Primary, Some(&layout.primary_pane)),
+        (PaneId::Secondary, layout.secondary_pane.as_ref()),
+    ];
+
+    for (pid, maybe_pl) in check_panes {
+        let Some(pl) = maybe_pl else { continue };
+        if pl.viewport.contains(x, y) {
+            ctrl.state.active_pane = pid;
+            let row = ((y - pl.viewport.y + ctrl.state.pane(pid).scroll_y) / ROW_H).floor()
+                as isize;
+            let tab = ctrl.state.pane_mut(pid);
+            if row >= 0 && (row as usize) < tab.filtered.len() {
+                let r = row as usize;
+                let entry_idx = tab.filtered[r];
+                if !tab.selected.contains(&entry_idx) {
+                    tab.selected.clear();
+                    tab.selected.insert(entry_idx);
+                    tab.focused_row = Some(r);
+                    tab.anchor_row = Some(r);
+                }
+                ctrl.state.request_preview_for_focused();
+                ctrl.state.open_context_menu(x, y, true);
+            } else {
+                tab.selected.clear();
+                ctrl.state.open_context_menu(x, y, false);
+            }
+            return;
+        }
+    }
+}
+
+fn open_focused_entry(ctrl: &mut WindowController) {
+    let target = ctrl
+        .state
+        .active()
+        .focused_entry()
+        .map(|e| (e.path.clone(), e.is_dir));
+    let Some((path, is_dir)) = target else {
+        return;
+    };
+    if is_dir {
+        ctrl.state.navigate_to(path, true);
+    } else if let Err(e) = snappy_shell::open_item(&path) {
+        ctrl.state.show_toast(e);
+    }
+}
+
+fn transfer_to_other_pane(ctrl: &mut WindowController, hwnd: HWND, is_move: bool) {
+    if !ctrl.state.config.dual_pane {
+        ctrl.state.show_toast("Enable Dual-Pane (F3) to transfer between panes.");
+        return;
+    }
+    let sources: Vec<PathBuf> = ctrl
+        .state
+        .active()
+        .selected_entries()
+        .into_iter()
+        .map(|e| e.path.clone())
+        .collect();
+    if sources.is_empty() {
+        ctrl.state.show_toast("Select one or more items first.");
+        return;
+    }
+    let dest_pane = ctrl.state.opposite_pane_id();
+    let target_dir = ctrl.state.pane(dest_pane).path.clone();
+    match snappy_shell::transfer_files(hwnd, &sources, &target_dir, is_move) {
+        Ok(()) => {
+            ctrl.state.show_toast(format!(
+                "{} {} item(s) to other pane",
+                if is_move { "Moved" } else { "Copied" },
+                sources.len()
+            ));
+            ctrl.state.trigger_load_visible();
+        }
+        Err(e) => ctrl.state.show_toast(e),
+    }
+}
+
+fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: PaletteAction) {
+    match action {
+        PaletteAction::ToggleDualPane => ctrl.state.toggle_dual_pane(),
+        PaletteAction::SwapPanes => ctrl.state.swap_panes(),
+        PaletteAction::SwitchActivePane => {
+            if ctrl.state.config.dual_pane {
+                ctrl.state.active_pane = ctrl.state.opposite_pane_id();
+                ctrl.state.request_preview_for_focused();
+            }
+        }
+        PaletteAction::CopyToOtherPane => transfer_to_other_pane(ctrl, hwnd, false),
+        PaletteAction::MoveToOtherPane => transfer_to_other_pane(ctrl, hwnd, true),
+        PaletteAction::TogglePreview => ctrl.state.toggle_preview(),
+        PaletteAction::ToggleTheme => {
+            ctrl.state.toggle_theme();
+            apply_win11_dwm(hwnd, ctrl.state.config.theme);
+        }
+        PaletteAction::ToggleHidden => {
+            ctrl.state.config.show_hidden = !ctrl.state.config.show_hidden;
+            ctrl.state.config.save();
+            ctrl.state.trigger_load_visible();
+        }
+        PaletteAction::TogglePerfHud => {
+            ctrl.state.config.show_perf_hud = !ctrl.state.config.show_perf_hud;
+            ctrl.state.config.save();
+        }
+        PaletteAction::NewTab => ctrl.state.new_tab(None),
+        PaletteAction::CloseTab => {
+            let idx = ctrl.state.active_tab;
+            ctrl.state.close_tab(idx);
+        }
+        PaletteAction::ReopenClosedTab => ctrl.state.reopen_closed_tab(),
+        PaletteAction::NewFolder => execute_context_action(ctrl, hwnd, ContextAction::NewFolder),
+        PaletteAction::NewFile => execute_context_action(ctrl, hwnd, ContextAction::NewFile),
+        PaletteAction::RenameSelected => execute_context_action(ctrl, hwnd, ContextAction::Rename),
+        PaletteAction::CopyPath => execute_context_action(ctrl, hwnd, ContextAction::CopyPath),
+        PaletteAction::OpenTerminal => {
+            execute_context_action(ctrl, hwnd, ContextAction::OpenTerminal)
+        }
+        PaletteAction::Refresh => {
+            ctrl.state.drives = snappy_fs::enumerate_drives();
+            ctrl.state.trigger_load_visible();
+        }
+        PaletteAction::ResetColumns => {
+            ctrl.state.config.columns = snappy_core::default_columns();
+            ctrl.state.pane_mut(PaneId::Primary).scroll_x = 0.0;
+            ctrl.state.pane_mut(PaneId::Secondary).scroll_x = 0.0;
+            ctrl.state.config.save();
+            ctrl.state.show_toast("Reset columns to default");
+        }
+        PaletteAction::JumpTo(path) => ctrl.state.navigate_to(path, true),
+    }
+}
+
+fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: ContextAction) {
+    match action {
+        ContextAction::Open => open_focused_entry(ctrl),
+        ContextAction::TogglePreview => ctrl.state.toggle_preview(),
+        ContextAction::Copy | ContextAction::Cut => {
+            let paths: Vec<PathBuf> = ctrl
+                .state
+                .active()
+                .selected_entries()
+                .into_iter()
+                .map(|e| e.path.clone())
+                .collect();
+            let is_cut = action == ContextAction::Cut;
+            if !paths.is_empty() {
+                match snappy_shell::copy_files_to_clipboard(hwnd, &paths, is_cut) {
+                    Ok(()) => ctrl.state.show_toast(format!(
+                        "{} {} item(s)",
+                        if is_cut { "Cut" } else { "Copied" },
+                        paths.len()
+                    )),
+                    Err(e) => ctrl.state.show_toast(e),
+                }
+            }
+        }
+        ContextAction::Paste => {
+            let dir = ctrl.state.active().path.clone();
+            match snappy_shell::paste_files_from_clipboard(hwnd, &dir) {
+                Ok(0) => ctrl.state.show_toast("Clipboard has no files to paste."),
+                Ok(n) => {
+                    ctrl.state.show_toast(format!("Pasted {n} item(s)"));
+                    ctrl.state.trigger_load_visible();
+                }
+                Err(e) => ctrl.state.show_toast(e),
+            }
+        }
+        ContextAction::CopyToOtherPane => transfer_to_other_pane(ctrl, hwnd, false),
+        ContextAction::MoveToOtherPane => transfer_to_other_pane(ctrl, hwnd, true),
+        ContextAction::Rename => {
+            if let Some((name, path)) = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .map(|e| (e.name.clone(), e.path.clone()))
+            {
+                ctrl.state.input_buf = name;
+                ctrl.state.input_mode = InputMode::Rename(path);
+            }
+        }
+        ContextAction::CopyPath => {
+            let text = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .map(|e| e.path.display().to_string())
+                .unwrap_or_else(|| ctrl.state.active().path.display().to_string());
+            match snappy_shell::copy_text_to_clipboard(hwnd, &text) {
+                Ok(()) => ctrl.state.show_toast("Path copied to clipboard"),
+                Err(e) => ctrl.state.show_toast(e),
+            }
+        }
+        ContextAction::OpenTerminal => {
+            let dir = ctrl.state.active().path.clone();
+            if let Err(e) = snappy_shell::open_in_terminal(&dir) {
+                ctrl.state.show_toast(e);
+            }
+        }
+        ContextAction::Properties => {
+            let path = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .map(|e| e.path.clone())
+                .unwrap_or_else(|| ctrl.state.active().path.clone());
+            if let Err(e) = snappy_shell::open_properties(hwnd, &path) {
+                ctrl.state.show_toast(e);
+            }
+        }
+        ContextAction::NewFolder => {
+            ctrl.state.input_buf = "New folder".to_string();
+            ctrl.state.input_mode = InputMode::NewFolder;
+        }
+        ContextAction::NewFile => {
+            ctrl.state.input_buf = "notes.txt".to_string();
+            ctrl.state.input_mode = InputMode::NewFile;
+        }
+        ContextAction::DeleteRecycle => {
+            let paths: Vec<PathBuf> = ctrl
+                .state
+                .active()
+                .selected_entries()
+                .into_iter()
+                .map(|e| e.path.clone())
+                .collect();
+            if !paths.is_empty() {
+                match snappy_shell::delete_files(hwnd, &paths, false) {
+                    Ok(()) => ctrl.state.trigger_load_visible(),
+                    Err(e) => ctrl.state.show_toast(e),
+                }
+            }
+        }
+    }
+}
+
+fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
+    let ctrl_down = key_down(VK_CONTROL.0);
+    let shift_down = key_down(VK_SHIFT.0);
+    let alt_down = key_down(VK_MENU.0);
+
+    // Command Palette (Ctrl+K) toggles from anywhere
+    if ctrl_down && vk == b'K' as u16 {
+        if ctrl.state.cmd_palette.open {
+            ctrl.state.cmd_palette.close();
+        } else {
+            ctrl.state.context_menu = None;
+            ctrl.state.input_mode = InputMode::None;
+            ctrl.state.cmd_palette.open_with(
+                &ctrl.state.places,
+                &ctrl.state.drives,
+                ctrl.state.config.dual_pane,
+            );
+        }
+        return true;
+    }
+
+    // Active Command Palette navigation
+    if ctrl.state.cmd_palette.open {
+        match vk {
+            x if x == VK_ESCAPE.0 => {
+                ctrl.state.cmd_palette.close();
+                return true;
+            }
+            x if x == VK_BACK.0 => {
+                ctrl.state.cmd_palette.query.pop();
+                ctrl.state.cmd_palette.rebuild_filter();
+                return true;
+            }
+            x if x == VK_DOWN.0 => {
+                let len = ctrl.state.cmd_palette.filtered.len();
+                if len > 0 {
+                    ctrl.state.cmd_palette.selected = (ctrl.state.cmd_palette.selected + 1) % len;
+                }
+                return true;
+            }
+            x if x == VK_UP.0 => {
+                let len = ctrl.state.cmd_palette.filtered.len();
+                if len > 0 {
+                    ctrl.state.cmd_palette.selected =
+                        (ctrl.state.cmd_palette.selected + len - 1) % len;
+                }
+                return true;
+            }
+            x if x == VK_RETURN.0 => {
+                if let Some(action) = ctrl.state.cmd_palette.selected_action() {
+                    ctrl.state.cmd_palette.close();
+                    execute_palette_action(ctrl, hwnd, action);
+                } else {
+                    ctrl.state.cmd_palette.close();
+                }
+                return true;
+            }
+            _ => return true,
+        }
+    }
+
+    if vk == VK_ESCAPE.0 && ctrl.state.context_menu.is_some() {
+        ctrl.state.context_menu = None;
+        return true;
+    }
+
+    // Active text input modes
+    if ctrl.state.input_mode != InputMode::None {
+        if vk == VK_ESCAPE.0 {
+            if ctrl.state.input_mode == InputMode::FilterBox {
+                ctrl.state.active_mut().filter_text.clear();
+                ctrl.state.active_mut().rebuild_filter();
+            }
+            ctrl.state.input_mode = InputMode::None;
+            ctrl.state.input_buf.clear();
+            return true;
+        }
+        if vk == VK_BACK.0 {
+            ctrl.state.input_buf.pop();
+            if ctrl.state.input_mode == InputMode::FilterBox {
+                ctrl.state.active_mut().filter_text = ctrl.state.input_buf.clone();
+                ctrl.state.active_mut().rebuild_filter();
+                ctrl.state.active_mut().scroll_y = 0.0;
+            }
+            return true;
+        }
+        if vk == VK_RETURN.0 {
+            let mode = std::mem::replace(&mut ctrl.state.input_mode, InputMode::None);
+            let value = std::mem::take(&mut ctrl.state.input_buf);
+            match mode {
+                InputMode::AddressBar => {
+                    let target = PathBuf::from(value.trim());
+                    ctrl.state.navigate_to(target, true);
+                }
+                InputMode::FilterBox => {}
+                InputMode::Rename(from) => match snappy_shell::rename_item(&from, &value) {
+                    Ok(_) => {
+                        ctrl.state.show_toast(format!("Renamed to {}", value.trim()));
+                        ctrl.state.trigger_load_visible();
+                    }
+                    Err(e) => ctrl.state.show_toast(e),
+                },
+                InputMode::NewFolder => {
+                    let dir = ctrl.state.active().path.clone();
+                    match snappy_shell::create_folder(&dir, &value) {
+                        Ok(_) => {
+                            ctrl.state
+                                .show_toast(format!("Created folder {}", value.trim()));
+                            ctrl.state.trigger_load_visible();
+                        }
+                        Err(e) => ctrl.state.show_toast(e),
+                    }
+                }
+                InputMode::NewFile => {
+                    let dir = ctrl.state.active().path.clone();
+                    match snappy_shell::create_empty_file(&dir, &value) {
+                        Ok(_) => {
+                            ctrl.state
+                                .show_toast(format!("Created file {}", value.trim()));
+                            ctrl.state.trigger_load_visible();
+                        }
+                        Err(e) => ctrl.state.show_toast(e),
+                    }
+                }
+                InputMode::None => {}
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // Global & File List Shortcuts
+    if ctrl_down && shift_down && vk == b'T' as u16 {
+        ctrl.state.reopen_closed_tab();
+        return true;
+    }
+    if ctrl_down && vk == b'T' as u16 {
+        ctrl.state.new_tab(None);
+        return true;
+    }
+    if ctrl_down && vk == b'W' as u16 {
+        let idx = ctrl.state.active_tab;
+        ctrl.state.close_tab(idx);
+        return true;
+    }
+    if ctrl_down && vk == VK_TAB.0 {
+        let n = ctrl.state.tabs.len();
+        if n > 1 {
+            ctrl.state.active_tab = if shift_down {
+                (ctrl.state.active_tab + n - 1) % n
+            } else {
+                (ctrl.state.active_tab + 1) % n
+            };
+            ctrl.state.active_pane = PaneId::Primary;
+            if ctrl.state.tabs[ctrl.state.active_tab].entries.is_empty()
+                && !ctrl.state.tabs[ctrl.state.active_tab].loading
+            {
+                ctrl.state.trigger_load_pane(PaneId::Primary);
+            }
+            ctrl.state.sync_watchers();
+            ctrl.state.request_preview_for_focused();
+        }
+        return true;
+    }
+    if !ctrl_down && !alt_down && vk == VK_TAB.0 && ctrl.state.config.dual_pane {
+        ctrl.state.active_pane = ctrl.state.opposite_pane_id();
+        ctrl.state.request_preview_for_focused();
+        return true;
+    }
+    if (ctrl_down && vk == VK_OEM_5.0) || vk == VK_F3.0 {
+        ctrl.state.toggle_dual_pane();
+        return true;
+    }
+    if vk == VK_F6.0 {
+        transfer_to_other_pane(ctrl, hwnd, shift_down);
+        return true;
+    }
+    if ctrl_down && vk == b'L' as u16 {
+        ctrl.state.input_mode = InputMode::AddressBar;
+        ctrl.state.input_buf = ctrl.state.active().path.display().to_string();
+        return true;
+    }
+    if ctrl_down && vk == b'F' as u16 {
+        ctrl.state.input_mode = InputMode::FilterBox;
+        ctrl.state.input_buf = ctrl.state.active().filter_text.clone();
+        return true;
+    }
+    if ctrl_down && vk == b'H' as u16 {
+        ctrl.state.config.show_hidden = !ctrl.state.config.show_hidden;
+        ctrl.state.config.save();
+        ctrl.state.trigger_load_visible();
+        return true;
+    }
+    if ctrl_down && shift_down && vk == b'N' as u16 {
+        execute_context_action(ctrl, hwnd, ContextAction::NewFolder);
+        return true;
+    }
+    if ctrl_down && shift_down && vk == b'C' as u16 {
+        execute_context_action(ctrl, hwnd, ContextAction::CopyPath);
+        return true;
+    }
+    if ctrl_down && shift_down && vk == 0x7B {
+        ctrl.state.config.show_perf_hud = !ctrl.state.config.show_perf_hud;
+        ctrl.state.config.save();
+        return true;
+    }
+    if ctrl_down && vk == b'C' as u16 {
+        execute_context_action(ctrl, hwnd, ContextAction::Copy);
+        return true;
+    }
+    if ctrl_down && vk == b'X' as u16 {
+        execute_context_action(ctrl, hwnd, ContextAction::Cut);
+        return true;
+    }
+    if ctrl_down && vk == b'V' as u16 {
+        execute_context_action(ctrl, hwnd, ContextAction::Paste);
+        return true;
+    }
+    if ctrl_down && vk == b'A' as u16 {
+        let tab = ctrl.state.active_mut();
+        tab.selected.clear();
+        for &idx in &tab.filtered {
+            tab.selected.insert(idx);
+        }
+        return true;
+    }
+    if alt_down && vk == VK_LEFT.0 {
+        ctrl.state.go_back();
+        return true;
+    }
+    if alt_down && vk == VK_RIGHT.0 {
+        ctrl.state.go_forward();
+        return true;
+    }
+    if alt_down && vk == VK_UP.0 {
+        ctrl.state.go_up();
+        return true;
+    }
+    if alt_down && vk == b'P' as u16 {
+        ctrl.state.toggle_preview();
+        return true;
+    }
+    if alt_down && vk == VK_RETURN.0 {
+        execute_context_action(ctrl, hwnd, ContextAction::Properties);
+        return true;
+    }
+
+    match vk {
+        x if x == VK_SPACE.0 => {
+            ctrl.state.toggle_preview();
+            true
+        }
+        x if x == VK_F5.0 => {
+            ctrl.state.drives = snappy_fs::enumerate_drives();
+            ctrl.state.trigger_load_visible();
+            true
+        }
+        x if x == VK_F2.0 => {
+            execute_context_action(ctrl, hwnd, ContextAction::Rename);
+            true
+        }
+        x if x == VK_BACK.0 => {
+            ctrl.state.go_up();
+            true
+        }
+        x if x == VK_RETURN.0 => {
+            open_focused_entry(ctrl);
+            true
+        }
+        x if x == VK_DELETE.0 => {
+            let paths: Vec<PathBuf> = ctrl
+                .state
+                .active()
+                .selected_entries()
+                .into_iter()
+                .map(|e| e.path.clone())
+                .collect();
+            if !paths.is_empty() {
+                match snappy_shell::delete_files(hwnd, &paths, shift_down) {
+                    Ok(()) => ctrl.state.trigger_load_visible(),
+                    Err(e) => ctrl.state.show_toast(e),
+                }
+            }
+            true
+        }
+        x if x == VK_DOWN.0
+            || x == VK_UP.0
+            || x == VK_HOME.0
+            || x == VK_END.0
+            || x == VK_PRIOR.0
+            || x == VK_NEXT.0 =>
+        {
+            let layout = ctrl.state.compute_layout();
+            let pl = pane_layout_for(&layout, ctrl.state.active_pane);
+            let vp_h = pl.viewport.h;
+            let page = ((vp_h / ROW_H) as usize).max(1);
+            let tab = ctrl.state.active_mut();
+            let count = tab.filtered.len();
+            if count == 0 {
+                return true;
+            }
+            let cur = tab.focused_row.unwrap_or(0);
+            let next = if vk == VK_DOWN.0 {
+                (cur + 1).min(count - 1)
+            } else if vk == VK_UP.0 {
+                cur.saturating_sub(1)
+            } else if vk == VK_HOME.0 {
+                0
+            } else if vk == VK_END.0 {
+                count - 1
+            } else if vk == VK_PRIOR.0 {
+                cur.saturating_sub(page)
+            } else {
+                (cur + page).min(count - 1)
+            };
+
+            tab.focused_row = Some(next);
+            tab.anchor_row = Some(next);
+            tab.selected.clear();
+            tab.selected.insert(tab.filtered[next]);
+            tab.ensure_row_visible(next, vp_h);
+            ctrl.state.request_preview_for_focused();
+            true
+        }
+        x if x == VK_ESCAPE.0 => {
+            if !ctrl.state.active().filter_text.is_empty() {
+                ctrl.state.active_mut().filter_text.clear();
+                ctrl.state.active_mut().rebuild_filter();
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn handle_char(ctrl: &mut WindowController, ch: char) -> bool {
+    if ch.is_control() {
+        return false;
+    }
+
+    if ctrl.state.cmd_palette.open {
+        ctrl.state.cmd_palette.query.push(ch);
+        ctrl.state.cmd_palette.rebuild_filter();
+        return true;
+    }
+
+    if ctrl.state.input_mode != InputMode::None {
+        ctrl.state.input_buf.push(ch);
+        if ctrl.state.input_mode == InputMode::FilterBox {
+            ctrl.state.active_mut().filter_text = ctrl.state.input_buf.clone();
+            ctrl.state.active_mut().rebuild_filter();
+            ctrl.state.active_mut().scroll_y = 0.0;
+        }
+        return true;
+    }
+
+    if ch == '/' {
+        ctrl.state.input_mode = InputMode::FilterBox;
+        ctrl.state.input_buf = ctrl.state.active().filter_text.clone();
+        return true;
+    }
+
+    if ch == '[' {
+        ctrl.state.preview_step_pdf_page(-1);
+        return true;
+    }
+    if ch == ']' {
+        ctrl.state.preview_step_pdf_page(1);
+        return true;
+    }
+
+    false
+}

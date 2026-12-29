@@ -1,0 +1,258 @@
+use std::path::PathBuf;
+
+use snappy_core::{DriveInfo, QuickPlace};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaletteAction {
+    ToggleDualPane,
+    SwapPanes,
+    SwitchActivePane,
+    CopyToOtherPane,
+    MoveToOtherPane,
+    TogglePreview,
+    ToggleTheme,
+    ToggleHidden,
+    TogglePerfHud,
+    NewTab,
+    CloseTab,
+    ReopenClosedTab,
+    NewFolder,
+    NewFile,
+    RenameSelected,
+    CopyPath,
+    OpenTerminal,
+    Refresh,
+    ResetColumns,
+    JumpTo(PathBuf),
+}
+
+#[derive(Debug, Clone)]
+pub struct PaletteEntry {
+    pub title: String,
+    pub category: &'static str,
+    pub shortcut: &'static str,
+    pub action: PaletteAction,
+    search_key: String,
+}
+
+impl PaletteEntry {
+    fn new(
+        title: impl Into<String>,
+        category: &'static str,
+        shortcut: &'static str,
+        action: PaletteAction,
+    ) -> Self {
+        let title = title.into();
+        let search_key = format!("{} {}", title.to_ascii_lowercase(), category.to_ascii_lowercase());
+        Self {
+            title,
+            category,
+            shortcut,
+            action,
+            search_key,
+        }
+    }
+}
+
+pub struct PaletteState {
+    pub open: bool,
+    pub query: String,
+    pub entries: Vec<PaletteEntry>,
+    pub filtered: Vec<usize>,
+    pub selected: usize,
+    pub hover: Option<usize>,
+}
+
+impl Default for PaletteState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            entries: Vec::new(),
+            filtered: Vec::new(),
+            selected: 0,
+            hover: None,
+        }
+    }
+}
+
+impl PaletteState {
+    pub fn open_with(&mut self, places: &[QuickPlace], drives: &[DriveInfo], dual_pane: bool) {
+        let mut entries = vec![
+            PaletteEntry::new(
+                if dual_pane {
+                    "Disable Dual-Pane Split"
+                } else {
+                    "Enable Dual-Pane Split"
+                },
+                "View",
+                "F3",
+                PaletteAction::ToggleDualPane,
+            ),
+            PaletteEntry::new(
+                "Toggle Independent Preview Panel",
+                "View",
+                "Space",
+                PaletteAction::TogglePreview,
+            ),
+            PaletteEntry::new(
+                "Switch Dark / Light Theme",
+                "Appearance",
+                "",
+                PaletteAction::ToggleTheme,
+            ),
+            PaletteEntry::new(
+                "Toggle Hidden & System Files",
+                "View",
+                "Ctrl+H",
+                PaletteAction::ToggleHidden,
+            ),
+            PaletteEntry::new(
+                "Toggle Performance HUD (RAM / Scan / Frame)",
+                "View",
+                "Ctrl+Shift+F12",
+                PaletteAction::TogglePerfHud,
+            ),
+            PaletteEntry::new("New Tab", "Tabs", "Ctrl+T", PaletteAction::NewTab),
+            PaletteEntry::new(
+                "Reopen Closed Tab",
+                "Tabs",
+                "Ctrl+Shift+T",
+                PaletteAction::ReopenClosedTab,
+            ),
+            PaletteEntry::new("Close Current Tab", "Tabs", "Ctrl+W", PaletteAction::CloseTab),
+            PaletteEntry::new(
+                "Create New Folder",
+                "File",
+                "Ctrl+Shift+N",
+                PaletteAction::NewFolder,
+            ),
+            PaletteEntry::new("Create New Text File", "File", "", PaletteAction::NewFile),
+            PaletteEntry::new("Rename Selected Item", "File", "F2", PaletteAction::RenameSelected),
+            PaletteEntry::new(
+                "Copy Full Path to Clipboard",
+                "File",
+                "Ctrl+Shift+C",
+                PaletteAction::CopyPath,
+            ),
+            PaletteEntry::new(
+                "Open Current Folder in Terminal",
+                "Tools",
+                "",
+                PaletteAction::OpenTerminal,
+            ),
+            PaletteEntry::new("Refresh Folder", "Navigation", "F5", PaletteAction::Refresh),
+            PaletteEntry::new(
+                "Reset Column Widths & Order",
+                "View",
+                "",
+                PaletteAction::ResetColumns,
+            ),
+        ];
+
+        if dual_pane {
+            entries.insert(
+                1,
+                PaletteEntry::new(
+                    "Copy Selected Items to Other Pane",
+                    "Dual Pane",
+                    "F6",
+                    PaletteAction::CopyToOtherPane,
+                ),
+            );
+            entries.insert(
+                2,
+                PaletteEntry::new(
+                    "Move Selected Items to Other Pane",
+                    "Dual Pane",
+                    "Shift+F6",
+                    PaletteAction::MoveToOtherPane,
+                ),
+            );
+            entries.insert(
+                3,
+                PaletteEntry::new(
+                    "Swap Left & Right Panes",
+                    "Dual Pane",
+                    "",
+                    PaletteAction::SwapPanes,
+                ),
+            );
+            entries.insert(
+                4,
+                PaletteEntry::new(
+                    "Switch Active Pane",
+                    "Dual Pane",
+                    "Tab",
+                    PaletteAction::SwitchActivePane,
+                ),
+            );
+        }
+
+        for p in places {
+            entries.push(PaletteEntry::new(
+                format!("Go to {}", p.name),
+                "Quick Access",
+                "",
+                PaletteAction::JumpTo(p.path.clone()),
+            ));
+        }
+
+        for d in drives {
+            entries.push(PaletteEntry::new(
+                format!("Go to {} ({})", d.label, d.letter),
+                "Drives",
+                "",
+                PaletteAction::JumpTo(d.root.clone()),
+            ));
+        }
+
+        self.entries = entries;
+        self.query.clear();
+        self.selected = 0;
+        self.hover = None;
+        self.open = true;
+        self.rebuild_filter();
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.query.clear();
+        self.hover = None;
+    }
+
+    pub fn rebuild_filter(&mut self) {
+        let q = self.query.trim().to_ascii_lowercase();
+        self.filtered.clear();
+        if q.is_empty() {
+            self.filtered.extend(0..self.entries.len());
+        } else {
+            let terms: Vec<&str> = q.split_whitespace().collect();
+            let mut scored: Vec<(usize, u8)> = Vec::new();
+            for (i, e) in self.entries.iter().enumerate() {
+                if terms.iter().all(|t| e.search_key.contains(t)) {
+                    let rank = if e.title.to_ascii_lowercase().starts_with(&q) {
+                        0
+                    } else if e.title.to_ascii_lowercase().contains(&q) {
+                        1
+                    } else {
+                        2
+                    };
+                    scored.push((i, rank));
+                }
+            }
+            scored.sort_by_key(|&(_, r)| r);
+            self.filtered.extend(scored.into_iter().map(|(i, _)| i));
+        }
+        if self.filtered.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(self.filtered.len() - 1);
+        }
+    }
+
+    pub fn selected_action(&self) -> Option<PaletteAction> {
+        let &idx = self.filtered.get(self.selected)?;
+        self.entries.get(idx).map(|e| e.action.clone())
+    }
+}

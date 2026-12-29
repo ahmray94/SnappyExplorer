@@ -1,0 +1,11 @@
+[package]
+name = "snappy-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+snappy-core.workspace = true
+snappy-fs.workspace = true
+snappy-shell.workspace = true
+snappy-preview.workspace = true
+windows.workspace = true
