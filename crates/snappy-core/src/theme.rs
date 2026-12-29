@@ -30,6 +30,12 @@ pub struct ThemePalette {
     pub scrollbar_thumb: Rgba,
     pub menu_bg: Rgba,
     pub menu_border: Rgba,
+    pub syn_keyword: Rgba,
+    pub syn_string: Rgba,
+    pub syn_comment: Rgba,
+    pub syn_number: Rgba,
+    pub syn_type: Rgba,
+    pub syn_heading: Rgba,
 }
 
 impl ThemePalette {
@@ -67,6 +73,12 @@ impl ThemePalette {
             scrollbar_thumb: [1.0, 1.0, 1.0, 0.22],
             menu_bg: [0.125, 0.131, 0.152, 0.98],
             menu_border: [1.0, 1.0, 1.0, 0.14],
+            syn_keyword: [0.776, 0.471, 0.867, 1.0],
+            syn_string: [0.596, 0.765, 0.475, 1.0],
+            syn_comment: [0.460, 0.505, 0.565, 1.0],
+            syn_number: [0.820, 0.604, 0.400, 1.0],
+            syn_type: [0.337, 0.714, 0.761, 1.0],
+            syn_heading: [0.380, 0.686, 0.937, 1.0],
         }
     }
 
@@ -97,6 +109,12 @@ impl ThemePalette {
             scrollbar_thumb: [0.0, 0.0, 0.0, 0.22],
             menu_bg: [0.995, 0.996, 1.0, 0.99],
             menu_border: [0.0, 0.0, 0.0, 0.14],
+            syn_keyword: [0.580, 0.140, 0.560, 1.0],
+            syn_string: [0.080, 0.470, 0.220, 1.0],
+            syn_comment: [0.440, 0.490, 0.540, 1.0],
+            syn_number: [0.720, 0.340, 0.040, 1.0],
+            syn_type: [0.020, 0.380, 0.580, 1.0],
+            syn_heading: [0.000, 0.360, 0.740, 1.0],
         }
     }
 

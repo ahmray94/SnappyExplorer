@@ -1,9 +1,12 @@
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 use snappy_core::theme::Rgba;
-use snappy_core::FileKind;
-use windows::core::PCWSTR;
+use snappy_core::{FileKind, ThemePalette};
+use snappy_preview::{HighlightedLine, TokenKind};
+use windows::core::{Interface, IUnknown, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
@@ -20,12 +23,15 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 use crate::layout::RectF;
+
+const MAX_GPU_THUMBS: usize = 120;
 
 pub fn to_d2d_color(c: Rgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -54,7 +60,10 @@ pub struct D2dContext {
     pub dwrite_factory: IDWriteFactory,
     pub target: Option<ID2D1HwndRenderTarget>,
     pub brush: Option<ID2D1SolidColorBrush>,
+    pub syn_brushes: Option<[ID2D1SolidColorBrush; 6]>,
     pub preview_bitmap: Option<(u64, ID2D1Bitmap)>,
+    pub thumb_bitmaps: HashMap<PathBuf, ID2D1Bitmap>,
+    pub thumb_order: VecDeque<PathBuf>,
 
     pub font_ui: IDWriteTextFormat,
     pub font_ui_right: IDWriteTextFormat,
@@ -62,9 +71,11 @@ pub struct D2dContext {
     pub font_ui_bold: IDWriteTextFormat,
     pub font_small: IDWriteTextFormat,
     pub font_small_right: IDWriteTextFormat,
+    pub font_grid_label: IDWriteTextFormat,
     pub font_title: IDWriteTextFormat,
     pub font_doc_wrap: IDWriteTextFormat,
     pub font_mono_wrap: IDWriteTextFormat,
+    pub font_mono_line: IDWriteTextFormat,
 }
 
 impl D2dContext {
@@ -133,6 +144,15 @@ impl D2dContext {
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 false,
             )?;
+            let font_grid_label = create_format(
+                &dwrite_factory,
+                ui_family,
+                11.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                true,
+            )?;
             let font_title = create_format(
                 &dwrite_factory,
                 ui_family,
@@ -171,22 +191,47 @@ impl D2dContext {
                     true,
                 )
             })?;
+            let font_mono_line = create_format(
+                &dwrite_factory,
+                mono_family,
+                12.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )
+            .or_else(|_| {
+                create_format(
+                    &dwrite_factory,
+                    "Consolas",
+                    12.0,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    false,
+                )
+            })?;
 
             Ok(Self {
                 d2d_factory,
                 dwrite_factory,
                 target: None,
                 brush: None,
+                syn_brushes: None,
                 preview_bitmap: None,
+                thumb_bitmaps: HashMap::new(),
+                thumb_order: VecDeque::new(),
                 font_ui,
                 font_ui_right,
                 font_ui_center,
                 font_ui_bold,
                 font_small,
                 font_small_right,
+                font_grid_label,
                 font_title,
                 font_doc_wrap,
                 font_mono_wrap,
+                font_mono_line,
             })
         }
     }
@@ -213,13 +258,39 @@ impl D2dContext {
                 .d2d_factory
                 .CreateHwndRenderTarget(&rt_props, &hwnd_props)
                 .map_err(|e| format!("CreateHwndRenderTarget failed: {e}"))?;
+            let white = to_d2d_color([1.0, 1.0, 1.0, 1.0]);
             let brush = rt
-                .CreateSolidColorBrush(&to_d2d_color([1.0, 1.0, 1.0, 1.0]), None)
+                .CreateSolidColorBrush(&white, None)
                 .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
+
+            let mut sbs = Vec::with_capacity(6);
+            for _ in 0..6 {
+                sbs.push(
+                    rt.CreateSolidColorBrush(&white, None)
+                        .map_err(|e| format!("CreateSolidColorBrush(syn) failed: {e}"))?,
+                );
+            }
+            let syn_arr: [ID2D1SolidColorBrush; 6] = sbs.try_into().ok().unwrap();
+
             self.target = Some(rt);
             self.brush = Some(brush);
+            self.syn_brushes = Some(syn_arr);
         }
         Ok(())
+    }
+
+    pub fn sync_syntax_palette(&self, pal: &ThemePalette) {
+        let Some(sbs) = &self.syn_brushes else {
+            return;
+        };
+        unsafe {
+            sbs[0].SetColor(&to_d2d_color(pal.syn_keyword));
+            sbs[1].SetColor(&to_d2d_color(pal.syn_string));
+            sbs[2].SetColor(&to_d2d_color(pal.syn_comment));
+            sbs[3].SetColor(&to_d2d_color(pal.syn_number));
+            sbs[4].SetColor(&to_d2d_color(pal.syn_type));
+            sbs[5].SetColor(&to_d2d_color(pal.syn_heading));
+        }
     }
 
     pub fn resize(&mut self, width_px: u32, height_px: u32, dpi: f32) {
@@ -236,6 +307,9 @@ impl D2dContext {
 
     pub fn discard_device_resources(&mut self) {
         self.preview_bitmap = None;
+        self.thumb_bitmaps.clear();
+        self.thumb_order.clear();
+        self.syn_brushes = None;
         self.brush = None;
         self.target = None;
     }
@@ -246,9 +320,32 @@ impl D2dContext {
                 return;
             }
         }
-        let Some(rt) = &self.target else {
+        if let Some(bmp) = self.create_bgra_bitmap(width, height, bgra) {
+            self.preview_bitmap = Some((gen, bmp));
+        }
+    }
+
+    pub fn upload_thumbnail(&mut self, path: PathBuf, width: u32, height: u32, bgra: &[u8]) {
+        if self.thumb_bitmaps.contains_key(&path) {
             return;
-        };
+        }
+        if let Some(bmp) = self.create_bgra_bitmap(width, height, bgra) {
+            if self.thumb_bitmaps.len() >= MAX_GPU_THUMBS {
+                if let Some(old) = self.thumb_order.pop_front() {
+                    self.thumb_bitmaps.remove(&old);
+                }
+            }
+            self.thumb_order.push_back(path.clone());
+            self.thumb_bitmaps.insert(path, bmp);
+        }
+    }
+
+    pub fn get_thumbnail(&self, path: &Path) -> Option<&ID2D1Bitmap> {
+        self.thumb_bitmaps.get(path)
+    }
+
+    fn create_bgra_bitmap(&self, width: u32, height: u32, bgra: &[u8]) -> Option<ID2D1Bitmap> {
+        let rt = self.target.as_ref()?;
         let props = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -258,14 +355,13 @@ impl D2dContext {
             dpiY: 96.0,
         };
         unsafe {
-            if let Ok(bmp) = rt.CreateBitmap(
+            rt.CreateBitmap(
                 D2D_SIZE_U { width, height },
                 Some(bgra.as_ptr().cast()),
                 width * 4,
                 &props,
-            ) {
-                self.preview_bitmap = Some((gen, bmp));
-            }
+            )
+            .ok()
         }
     }
 
@@ -346,6 +442,60 @@ impl D2dContext {
         }
     }
 
+    /// Renders a single syntax-highlighted source line using DirectWrite `SetDrawingEffect`.
+    pub fn draw_highlighted_line(
+        &self,
+        line: &HighlightedLine,
+        x: f32,
+        y: f32,
+        max_w: f32,
+        line_h: f32,
+        base_color: Rgba,
+    ) {
+        let (Some(rt), Some(brush), Some(sbs)) = (&self.target, &self.brush, &self.syn_brushes)
+        else {
+            return;
+        };
+        if line.text.is_empty() || max_w <= 4.0 {
+            return;
+        }
+        let wide: Vec<u16> = line.text.encode_utf16().collect();
+        unsafe {
+            let Ok(layout) =
+                self.dwrite_factory
+                    .CreateTextLayout(&wide, &self.font_mono_line, max_w, line_h)
+            else {
+                return;
+            };
+            for span in &line.spans {
+                let b_idx = match span.kind {
+                    TokenKind::Keyword => 0,
+                    TokenKind::String => 1,
+                    TokenKind::Comment => 2,
+                    TokenKind::Number => 3,
+                    TokenKind::Type => 4,
+                    TokenKind::Heading => 5,
+                };
+                if let Ok(unk) = sbs[b_idx].cast::<IUnknown>() {
+                    let _ = layout.SetDrawingEffect(
+                        &unk,
+                        DWRITE_TEXT_RANGE {
+                            startPosition: span.start_utf16,
+                            length: span.len_utf16,
+                        },
+                    );
+                }
+            }
+            brush.SetColor(&to_d2d_color(base_color));
+            rt.DrawTextLayout(
+                D2D_POINT_2F { x, y },
+                &layout,
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            );
+        }
+    }
+
     pub fn draw_bitmap(&self, bmp: &ID2D1Bitmap, dst: RectF) {
         let Some(rt) = &self.target else {
             return;
@@ -362,72 +512,81 @@ impl D2dContext {
         }
     }
 
-    /// Draws clean, ultra-sharp GPU vector file/folder icons with zero GDI overhead.
     pub fn draw_file_icon(&self, x: f32, y: f32, size: f32, kind: FileKind, color: Rgba, bg: Rgba) {
         match kind {
             FileKind::Folder => {
-                // Folder back tab
                 self.fill_rounded(
                     RectF::new(x, y + size * 0.12, size * 0.48, size * 0.28),
-                    2.0,
+                    (size * 0.12).max(2.0),
                     color,
                 );
-                // Folder main body
                 self.fill_rounded(
                     RectF::new(x, y + size * 0.26, size, size * 0.66),
-                    2.5,
+                    (size * 0.14).max(2.5),
                     color,
                 );
-                // Subtle highlight stripe
                 self.fill_rect(
-                    RectF::new(x + 2.0, y + size * 0.34, size - 4.0, 1.2),
+                    RectF::new(x + 2.0, y + size * 0.34, size - 4.0, (size * 0.06).max(1.2)),
                     [1.0, 1.0, 1.0, 0.28],
                 );
             }
             _ => {
-                // Crisp document badge
                 let pad_x = size * 0.12;
                 let doc = RectF::new(x + pad_x, y + size * 0.06, size - pad_x * 2.0, size * 0.88);
-                self.fill_rounded(doc, 2.2, [color[0], color[1], color[2], 0.18]);
-                self.stroke_rounded(doc, 2.2, 1.25, color);
+                let stroke = (size * 0.075).clamp(1.2, 2.2);
+                let rad = (size * 0.12).clamp(2.2, 5.0);
+                self.fill_rounded(doc, rad, [color[0], color[1], color[2], 0.18]);
+                self.stroke_rounded(doc, rad, stroke, color);
 
-                // Inner glyph lines depending on type
                 match kind {
                     FileKind::Image => {
                         self.fill_rounded(
-                            RectF::new(doc.x + 3.0, doc.y + 3.5, 3.0, 3.0),
-                            1.5,
+                            RectF::new(
+                                doc.x + doc.w * 0.22,
+                                doc.y + doc.h * 0.20,
+                                (size * 0.18).max(3.0),
+                                (size * 0.18).max(3.0),
+                            ),
+                            (size * 0.09).max(1.5),
                             color,
                         );
                         self.draw_line(
-                            doc.x + 2.5,
-                            doc.y + doc.h - 3.5,
+                            doc.x + doc.w * 0.16,
+                            doc.y + doc.h * 0.78,
                             doc.x + doc.w * 0.52,
-                            doc.y + doc.h * 0.52,
-                            1.2,
+                            doc.y + doc.h * 0.50,
+                            stroke,
                             color,
                         );
                         self.draw_line(
                             doc.x + doc.w * 0.52,
-                            doc.y + doc.h * 0.52,
-                            doc.x + doc.w - 2.5,
-                            doc.y + doc.h - 3.5,
-                            1.2,
+                            doc.y + doc.h * 0.50,
+                            doc.x + doc.w * 0.84,
+                            doc.y + doc.h * 0.78,
+                            stroke,
                             color,
                         );
                     }
-                    FileKind::Pdf | FileKind::Document | FileKind::Spreadsheet | FileKind::Presentation => {
+                    FileKind::Pdf
+                    | FileKind::Document
+                    | FileKind::Spreadsheet
+                    | FileKind::Presentation => {
                         self.fill_rounded(
-                            RectF::new(doc.x + 2.5, doc.y + doc.h * 0.50, doc.w - 5.0, doc.h * 0.34),
-                            1.5,
+                            RectF::new(
+                                doc.x + doc.w * 0.16,
+                                doc.y + doc.h * 0.50,
+                                doc.w * 0.68,
+                                doc.h * 0.34,
+                            ),
+                            (size * 0.08).max(1.5),
                             color,
                         );
                         self.draw_line(
-                            doc.x + 3.0,
-                            doc.y + doc.h * 0.26,
-                            doc.x + doc.w - 3.5,
-                            doc.y + doc.h * 0.26,
-                            1.2,
+                            doc.x + doc.w * 0.18,
+                            doc.y + doc.h * 0.28,
+                            doc.x + doc.w * 0.78,
+                            doc.y + doc.h * 0.28,
+                            stroke,
                             color,
                         );
                         let _ = bg;
@@ -435,33 +594,36 @@ impl D2dContext {
                     FileKind::Archive => {
                         let cx = doc.x + doc.w * 0.5;
                         for step in 0..3 {
-                            let sy = doc.y + 3.0 + step as f32 * 3.5;
-                            self.fill_rect(RectF::new(cx - 1.5, sy, 3.0, 2.0), color);
+                            let sy = doc.y + doc.h * (0.20 + step as f32 * 0.24);
+                            self.fill_rect(
+                                RectF::new(cx - doc.w * 0.14, sy, doc.w * 0.28, doc.h * 0.12),
+                                color,
+                            );
                         }
                     }
                     _ => {
                         self.draw_line(
-                            doc.x + 3.0,
+                            doc.x + doc.w * 0.20,
                             doc.y + doc.h * 0.32,
-                            doc.x + doc.w - 3.0,
+                            doc.x + doc.w * 0.80,
                             doc.y + doc.h * 0.32,
-                            1.2,
+                            stroke,
                             color,
                         );
                         self.draw_line(
-                            doc.x + 3.0,
-                            doc.y + doc.h * 0.55,
-                            doc.x + doc.w - 3.0,
-                            doc.y + doc.h * 0.55,
-                            1.2,
+                            doc.x + doc.w * 0.20,
+                            doc.y + doc.h * 0.54,
+                            doc.x + doc.w * 0.80,
+                            doc.y + doc.h * 0.54,
+                            stroke,
                             color,
                         );
                         self.draw_line(
-                            doc.x + 3.0,
+                            doc.x + doc.w * 0.20,
                             doc.y + doc.h * 0.76,
-                            doc.x + doc.w * 0.65,
+                            doc.x + doc.w * 0.60,
                             doc.y + doc.h * 0.76,
-                            1.2,
+                            stroke,
                             color,
                         );
                     }

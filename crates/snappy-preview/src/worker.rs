@@ -9,6 +9,7 @@ pub struct PreviewRequest {
     pub generation: u64,
     pub path: PathBuf,
     pub page_index: usize,
+    pub zoom: f32,
     pub notify: Option<Box<dyn Fn() + Send + 'static>>,
 }
 
@@ -40,8 +41,12 @@ impl PreviewWorker {
                     while let Ok(newer) = req_rx.try_recv() {
                         req = newer;
                     }
-                    let data =
-                        generate_preview_with_cache(&req.path, req.page_index, &mut pdf_cache);
+                    let data = generate_preview_with_cache(
+                        &req.path,
+                        req.page_index,
+                        req.zoom,
+                        &mut pdf_cache,
+                    );
                     let notify = req.notify;
                     let _ = res_tx.send(PreviewResult {
                         generation: req.generation,

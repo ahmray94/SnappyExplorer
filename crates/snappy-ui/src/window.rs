@@ -1,10 +1,10 @@
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 
-use snappy_core::{split_breadcrumbs, ThemeMode};
+use snappy_core::{split_breadcrumbs, ThemeMode, ViewMode};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -20,15 +20,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_5,
     VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer,
     SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
     CW_USEDEFAULT, GWLP_USERDATA, HTCLIENT, IDC_ARROW, IDC_SIZEWE, MSG, SW_SHOW, WM_CHAR,
-    WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN,
-    WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
+    WM_XBUTTONDOWN, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use crate::d2d::D2dContext;
@@ -37,7 +38,7 @@ use crate::palette::PaletteAction;
 use crate::render;
 use crate::state::{
     AppState, ContextAction, DragMode, InputMode, PaneId, WM_APP_FS_DONE, WM_APP_PREVIEW_DONE,
-    WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
+    WM_APP_THUMB_DONE, WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
 };
 
 const TIMER_HUD: usize = 1;
@@ -171,6 +172,7 @@ unsafe extern "system" fn wnd_proc(
             ctrl.state.width = (rc.right - rc.left) as f32 / scale;
             ctrl.state.height = (rc.bottom - rc.top) as f32 / scale;
             apply_win11_dwm(hwnd, ctrl.state.config.theme);
+            DragAcceptFiles(hwnd, true);
             let _ = SetTimer(hwnd, TIMER_HUD, 1000, None);
             ctrl.state.init_watchers(hwnd);
             ctrl.state.trigger_load_visible();
@@ -195,17 +197,22 @@ unsafe extern "system" fn wnd_proc(
             ctrl.state.height = h_px as f32 / scale;
             ctrl.d2d.resize(w_px, h_px, ctrl.state.dpi);
             let layout = ctrl.state.compute_layout();
+            let mode = ctrl.state.config.view_mode;
+            let p_ch = layout
+                .primary_pane
+                .content_height(mode, ctrl.state.pane(PaneId::Primary).filtered.len());
             ctrl.state
                 .pane_mut(PaneId::Primary)
-                .clamp_scroll(layout.primary_pane.viewport.h);
+                .clamp_scroll_for(p_ch, layout.primary_pane.viewport.h);
             ctrl.state.pane_mut(PaneId::Primary).clamp_scroll_x(
                 layout.primary_pane.total_columns_w,
                 layout.primary_pane.viewport.w,
             );
             if let Some(sec) = &layout.secondary_pane {
+                let s_ch = sec.content_height(mode, ctrl.state.pane(PaneId::Secondary).filtered.len());
                 ctrl.state
                     .pane_mut(PaneId::Secondary)
-                    .clamp_scroll(sec.viewport.h);
+                    .clamp_scroll_for(s_ch, sec.viewport.h);
                 ctrl.state
                     .pane_mut(PaneId::Secondary)
                     .clamp_scroll_x(sec.total_columns_w, sec.viewport.w);
@@ -252,6 +259,13 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
 
+        WM_DROPFILES => {
+            let hdrop = HDROP(wparam.0 as *mut _);
+            handle_external_drop(ctrl, hwnd, hdrop);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let _ = BeginPaint(hwnd, &mut ps);
@@ -287,6 +301,13 @@ unsafe extern "system" fn wnd_proc(
 
         WM_APP_PREVIEW_DONE => {
             if ctrl.state.drain_preview_results() {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_APP_THUMB_DONE => {
+            if ctrl.state.drain_thumb_results() {
                 invalidate(hwnd);
             }
             LRESULT(0)
@@ -339,6 +360,7 @@ unsafe extern "system" fn wnd_proc(
 
         WM_LBUTTONUP => {
             let prev = std::mem::replace(&mut ctrl.state.drag_mode, DragMode::None);
+            let target = ctrl.state.drop_target.take();
             if prev != DragMode::None {
                 let _ = ReleaseCapture();
                 match prev {
@@ -360,13 +382,50 @@ unsafe extern "system" fn wnd_proc(
                     } => {
                         ctrl.state.reorder_column(col_idx, drop_slot);
                     }
+                    DragMode::FileDrag { paths, .. } => {
+                        if let Some(drop_t) = target {
+                            let dest_dir = drop_t.dest_path().to_path_buf();
+                            let dest_label = drop_t.label().to_string();
+                            let valid_sources: Vec<PathBuf> = paths
+                                .into_iter()
+                                .filter(|p| {
+                                    p != &dest_dir
+                                        && p.parent() != Some(dest_dir.as_path())
+                                        && !dest_dir.starts_with(p)
+                                })
+                                .collect();
+                            if !valid_sources.is_empty() {
+                                let is_copy = key_down(VK_CONTROL.0);
+                                match snappy_shell::transfer_files(
+                                    hwnd,
+                                    &valid_sources,
+                                    &dest_dir,
+                                    !is_copy,
+                                ) {
+                                    Ok(()) => {
+                                        ctrl.state.show_toast(format!(
+                                            "{} {} item(s) → {}",
+                                            if is_copy { "Copied" } else { "Moved" },
+                                            valid_sources.len(),
+                                            dest_label
+                                        ));
+                                        ctrl.state.trigger_load_visible();
+                                    }
+                                    Err(e) => ctrl.state.show_toast(e),
+                                }
+                            }
+                        }
+                    }
                     DragMode::SidebarSplit
                     | DragMode::DualSplit
                     | DragMode::PreviewSplit
                     | DragMode::ColumnResize { .. } => {
                         ctrl.state.config.save();
                     }
-                    DragMode::Scrollbar(_) | DragMode::None => {}
+                    DragMode::Scrollbar(_)
+                    | DragMode::PreviewPan { .. }
+                    | DragMode::FileDragPending { .. }
+                    | DragMode::None => {}
                 }
                 invalidate(hwnd);
             }
@@ -410,28 +469,37 @@ unsafe extern "system" fn wnd_proc(
             let layout = ctrl.state.compute_layout();
             let (mx, my) = ctrl.state.hover_pos;
             if layout.preview_panel.w > 0.0 && layout.preview_panel.contains(mx, my) {
-                let is_pdf = ctrl.state.preview_data.as_ref().is_some_and(|p| {
-                    matches!(p.content, snappy_preview::PreviewContent::PdfPage { .. })
-                });
-                if is_pdf {
-                    if delta < 0.0 {
-                        ctrl.state.preview_step_pdf_page(1);
-                    } else if delta > 0.0 {
-                        ctrl.state.preview_step_pdf_page(-1);
-                    }
+                if key_down(VK_CONTROL.0) {
+                    ctrl.state.adjust_preview_zoom(delta * 0.2);
                 } else {
-                    ctrl.state.preview_scroll_y =
-                        (ctrl.state.preview_scroll_y - delta * 64.0).max(0.0);
+                    let is_pdf = ctrl.state.preview_data.as_ref().is_some_and(|p| {
+                        matches!(p.content, snappy_preview::PreviewContent::PdfPage { .. })
+                    });
+                    if is_pdf && ctrl.state.preview_zoom <= 1.05 {
+                        if delta < 0.0 {
+                            ctrl.state.preview_step_pdf_page(1);
+                        } else if delta > 0.0 {
+                            ctrl.state.preview_step_pdf_page(-1);
+                        }
+                    } else if is_pdf {
+                        ctrl.state.preview_pan_y += delta * 60.0;
+                    } else {
+                        ctrl.state.preview_scroll_y =
+                            (ctrl.state.preview_scroll_y - delta * 64.0).max(0.0);
+                    }
                 }
             } else {
                 let (pane_id, pane_layout) = pane_at_point(&layout, mx, my);
+                let mode = ctrl.state.config.view_mode;
+                let count = ctrl.state.pane(pane_id).filtered.len();
+                let ch = pane_layout.content_height(mode, count);
                 let tab = ctrl.state.pane_mut(pane_id);
-                if key_down(VK_SHIFT.0) {
+                if key_down(VK_SHIFT.0) && mode == ViewMode::Details {
                     tab.scroll_x -= delta * 64.0;
                     tab.clamp_scroll_x(pane_layout.total_columns_w, pane_layout.viewport.w);
                 } else {
                     tab.scroll_y -= delta * ROW_H * 3.0;
-                    tab.clamp_scroll(pane_layout.viewport.h);
+                    tab.clamp_scroll_for(ch, pane_layout.viewport.h);
                 }
             }
             invalidate(hwnd);
@@ -442,11 +510,13 @@ unsafe extern "system" fn wnd_proc(
             let delta = ((wparam.0 >> 16) as u16 as i16) as f32 / 120.0;
             let layout = ctrl.state.compute_layout();
             let (mx, my) = ctrl.state.hover_pos;
-            let (pane_id, pane_layout) = pane_at_point(&layout, mx, my);
-            let tab = ctrl.state.pane_mut(pane_id);
-            tab.scroll_x += delta * 64.0;
-            tab.clamp_scroll_x(pane_layout.total_columns_w, pane_layout.viewport.w);
-            invalidate(hwnd);
+            if ctrl.state.config.view_mode == ViewMode::Details {
+                let (pane_id, pane_layout) = pane_at_point(&layout, mx, my);
+                let tab = ctrl.state.pane_mut(pane_id);
+                tab.scroll_x += delta * 64.0;
+                tab.clamp_scroll_x(pane_layout.total_columns_w, pane_layout.viewport.w);
+                invalidate(hwnd);
+            }
             LRESULT(0)
         }
 
@@ -479,6 +549,65 @@ unsafe extern "system" fn wnd_proc(
         }
 
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn handle_external_drop(ctrl: &mut WindowController, hwnd: HWND, hdrop: HDROP) {
+    let mut pt = POINT::default();
+    let mut paths = Vec::new();
+    unsafe {
+        let _ = DragQueryPoint(hdrop, &mut pt);
+        let count = DragQueryFileW(hdrop, u32::MAX, None);
+        for i in 0..count {
+            let len = DragQueryFileW(hdrop, i, None);
+            if len > 0 {
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let written = DragQueryFileW(hdrop, i, Some(&mut buf));
+                if written > 0 {
+                    paths.push(PathBuf::from(OsString::from_wide(&buf[..written as usize])));
+                }
+            }
+        }
+        DragFinish(hdrop);
+    }
+
+    if paths.is_empty() {
+        return;
+    }
+
+    let scale = ctrl.state.dpi / 96.0;
+    let x = pt.x as f32 / scale;
+    let y = pt.y as f32 / scale;
+    let layout = ctrl.state.compute_layout();
+    let (dest_dir, label) = if let Some(target) = ctrl.state.resolve_drop_target(&layout, x, y) {
+        (target.dest_path().to_path_buf(), target.label().to_string())
+    } else {
+        (
+            ctrl.state.active().path.clone(),
+            ctrl.state.active().title.clone(),
+        )
+    };
+
+    let valid: Vec<PathBuf> = paths
+        .into_iter()
+        .filter(|p| p != &dest_dir && p.parent() != Some(dest_dir.as_path()) && !dest_dir.starts_with(p))
+        .collect();
+    if valid.is_empty() {
+        return;
+    }
+
+    let is_move = key_down(VK_SHIFT.0);
+    match snappy_shell::transfer_files(hwnd, &valid, &dest_dir, is_move) {
+        Ok(()) => {
+            ctrl.state.show_toast(format!(
+                "{} {} dropped item(s) → {}",
+                if is_move { "Moved" } else { "Copied" },
+                valid.len(),
+                label
+            ));
+            ctrl.state.trigger_load_visible();
+        }
+        Err(e) => ctrl.state.show_toast(e),
     }
 }
 
@@ -532,7 +661,7 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
         return;
     }
 
-    match ctrl.state.drag_mode {
+    match ctrl.state.drag_mode.clone() {
         DragMode::SidebarSplit => {
             ctrl.state.config.sidebar_width = x.clamp(160.0, 320.0);
             return;
@@ -546,9 +675,16 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
             ctrl.state.config.preview_width = (ctrl.state.width - x).clamp(240.0, 680.0);
             return;
         }
+        DragMode::PreviewPan { last_x, last_y } => {
+            ctrl.state.preview_pan_x += x - last_x;
+            ctrl.state.preview_pan_y += y - last_y;
+            ctrl.state.drag_mode = DragMode::PreviewPan { last_x: x, last_y: y };
+            return;
+        }
         DragMode::Scrollbar(pane_id) => {
             let pl = pane_layout_for(&layout, pane_id);
-            let content_h = ctrl.state.pane(pane_id).filtered.len() as f32 * ROW_H;
+            let mode = ctrl.state.config.view_mode;
+            let content_h = pl.content_height(mode, ctrl.state.pane(pane_id).filtered.len());
             let max_scroll = (content_h - pl.viewport.h).max(0.0);
             let pct = ((y - pl.scrollbar_track.y) / pl.scrollbar_track.h.max(1.0)).clamp(0.0, 1.0);
             ctrl.state.pane_mut(pane_id).scroll_y = pct * max_scroll;
@@ -610,6 +746,38 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
             };
             return;
         }
+        DragMode::FileDragPending {
+            pane,
+            start_x,
+            start_y,
+            paths,
+        } => {
+            let dist = ((x - start_x).powi(2) + (y - start_y).powi(2)).sqrt();
+            if dist > 6.0 {
+                ctrl.state.drop_target = ctrl.state.resolve_drop_target(&layout, x, y);
+                ctrl.state.drag_mode = DragMode::FileDrag {
+                    source_pane: pane,
+                    paths,
+                    current_x: x,
+                    current_y: y,
+                };
+            }
+            return;
+        }
+        DragMode::FileDrag {
+            source_pane,
+            paths,
+            ..
+        } => {
+            ctrl.state.drop_target = ctrl.state.resolve_drop_target(&layout, x, y);
+            ctrl.state.drag_mode = DragMode::FileDrag {
+                source_pane,
+                paths,
+                current_x: x,
+                current_y: y,
+            };
+            return;
+        }
         DragMode::None => {}
     }
 
@@ -642,6 +810,7 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
     ctrl.state.hover_col_header = None;
     ctrl.state.hover_row = None;
 
+    let mode = ctrl.state.config.view_mode;
     let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
         (PaneId::Primary, Some(&layout.primary_pane)),
         (PaneId::Secondary, layout.secondary_pane.as_ref()),
@@ -649,7 +818,7 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
 
     for (pid, maybe_pl) in check_panes {
         let Some(pl) = maybe_pl else { continue };
-        if pl.header.contains(x, y) && x <= pl.viewport.right() {
+        if pl.header.h > 0.0 && pl.header.contains(x, y) && x <= pl.viewport.right() {
             if let Some(c) = pl.columns.iter().find(|c| c.resize_handle.contains(x, y)) {
                 ctrl.state.hover_col_divider = Some((pid, c.index));
             }
@@ -658,9 +827,8 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
             }
         } else if pl.viewport.contains(x, y) {
             let tab = ctrl.state.pane(pid);
-            let row = ((y - pl.viewport.y + tab.scroll_y) / ROW_H).floor() as isize;
-            if row >= 0 && (row as usize) < tab.filtered.len() {
-                ctrl.state.hover_row = Some((pid, row as usize));
+            if let Some(hit) = pl.item_hit_test(mode, x, y, tab.scroll_y, tab.filtered.len()) {
+                ctrl.state.hover_row = Some((pid, hit));
             }
         }
     }
@@ -669,7 +837,6 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
 fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
     let layout = ctrl.state.compute_layout();
 
-    // 0. Command Palette clicks
     if ctrl.state.cmd_palette.open {
         let pl = &layout.palette;
         let visible_count = ctrl.state.cmd_palette.filtered.len().min(pl.max_visible).max(1);
@@ -702,7 +869,6 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         return;
     }
 
-    // 1. Context menu click
     if let Some(menu) = ctrl.state.context_menu.take() {
         for i in 0..menu.items.len() {
             if menu.item_rect(i).contains(x, y) {
@@ -722,7 +888,6 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         return;
     }
 
-    // Splitters
     if layout.sidebar_splitter.contains(x, y) {
         ctrl.state.drag_mode = DragMode::SidebarSplit;
         unsafe { SetCapture(hwnd) };
@@ -739,23 +904,54 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         return;
     }
 
-    // PDF Pager controls inside Preview Panel
-    if layout.preview_panel.w > 0.0
-        && ctrl.state.preview_data.as_ref().is_some_and(|p| {
+    // Preview Panel controls (PDF pager + Zoom + Pan drag)
+    if layout.preview_panel.w > 0.0 && layout.preview_panel.contains(x, y) {
+        let is_zoomable = ctrl.state.preview_data.as_ref().is_some_and(|p| {
             matches!(
                 p.content,
-                snappy_preview::PreviewContent::PdfPage { total_pages, .. } if total_pages > 1
+                snappy_preview::PreviewContent::PdfPage { .. }
+                    | snappy_preview::PreviewContent::Image { .. }
             )
-        })
-    {
-        if layout.pdf_prev_btn.contains(x, y) {
-            ctrl.state.preview_step_pdf_page(-1);
-            return;
+        });
+        if is_zoomable {
+            if layout.pdf_zoom_out_btn.contains(x, y) {
+                ctrl.state.adjust_preview_zoom(-0.25);
+                return;
+            }
+            if layout.pdf_zoom_reset_btn.contains(x, y) {
+                ctrl.state.reset_preview_zoom();
+                return;
+            }
+            if layout.pdf_zoom_in_btn.contains(x, y) {
+                ctrl.state.adjust_preview_zoom(0.25);
+                return;
+            }
+            let is_multipage_pdf = ctrl.state.preview_data.as_ref().is_some_and(|p| {
+                matches!(
+                    p.content,
+                    snappy_preview::PreviewContent::PdfPage { total_pages, .. } if total_pages > 1
+                )
+            });
+            if is_multipage_pdf {
+                if layout.pdf_prev_btn.contains(x, y) {
+                    ctrl.state.preview_step_pdf_page(-1);
+                    return;
+                }
+                if layout.pdf_next_btn.contains(x, y) {
+                    ctrl.state.preview_step_pdf_page(1);
+                    return;
+                }
+            }
+            if layout.preview_body.contains(x, y)
+                && !layout.pdf_pager_bar.contains(x, y)
+                && ctrl.state.preview_zoom > 1.01
+            {
+                ctrl.state.drag_mode = DragMode::PreviewPan { last_x: x, last_y: y };
+                unsafe { SetCapture(hwnd) };
+                return;
+            }
         }
-        if layout.pdf_next_btn.contains(x, y) {
-            ctrl.state.preview_step_pdf_page(1);
-            return;
-        }
+        return;
     }
 
     // Tabs
@@ -803,6 +999,10 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         ctrl.state.input_buf = "New folder".to_string();
         return;
     }
+    if layout.btn_view_toggle.contains(x, y) {
+        ctrl.state.toggle_view_mode();
+        return;
+    }
     if layout.btn_dual_toggle.contains(x, y) {
         ctrl.state.toggle_dual_pane();
         return;
@@ -835,7 +1035,6 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         return;
     }
 
-    // Filter box
     if layout.filter_box.contains(x, y) {
         ctrl.state.input_mode = InputMode::FilterBox;
         ctrl.state.input_buf = ctrl.state.active().filter_text.clone();
@@ -867,7 +1066,7 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         }
     }
 
-    // Check clicks inside Primary or Secondary Pane
+    let mode = ctrl.state.config.view_mode;
     let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
         (PaneId::Primary, Some(&layout.primary_pane)),
         (PaneId::Secondary, layout.secondary_pane.as_ref()),
@@ -879,7 +1078,6 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
             continue;
         }
 
-        // Focus clicked pane
         let switched = ctrl.state.active_pane != pid;
         ctrl.state.active_pane = pid;
 
@@ -890,7 +1088,7 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
             return;
         }
 
-        if pl.header.contains(x, y) && x <= pl.viewport.right() {
+        if pl.header.h > 0.0 && pl.header.contains(x, y) && x <= pl.viewport.right() {
             if let Some(col) = pl.columns.iter().find(|c| c.resize_handle.contains(x, y)) {
                 ctrl.state.drag_mode = DragMode::ColumnResize {
                     col_idx: col.index,
@@ -914,14 +1112,15 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         }
 
         if pl.viewport.contains(x, y) {
-            let row = ((y - pl.viewport.y + ctrl.state.pane(pid).scroll_y) / ROW_H).floor()
-                as isize;
             let ctrl_down = key_down(VK_CONTROL.0);
             let shift_down = key_down(VK_SHIFT.0);
+            let hit = {
+                let tab = ctrl.state.pane(pid);
+                pl.item_hit_test(mode, x, y, tab.scroll_y, tab.filtered.len())
+            };
 
             let tab = ctrl.state.pane_mut(pid);
-            if row >= 0 && (row as usize) < tab.filtered.len() {
-                let r = row as usize;
+            if let Some(r) = hit {
                 let entry_idx = tab.filtered[r];
 
                 if shift_down {
@@ -941,11 +1140,30 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
                     tab.focused_row = Some(r);
                     tab.anchor_row = Some(r);
                 } else {
-                    tab.selected.clear();
-                    tab.selected.insert(entry_idx);
+                    if !tab.selected.contains(&entry_idx) {
+                        tab.selected.clear();
+                        tab.selected.insert(entry_idx);
+                    }
                     tab.focused_row = Some(r);
                     tab.anchor_row = Some(r);
                 }
+
+                // Arm internal drag-and-drop if user moves mouse > 6px
+                let drag_paths: Vec<PathBuf> = tab
+                    .selected_entries()
+                    .into_iter()
+                    .map(|e| e.path.clone())
+                    .collect();
+                if !drag_paths.is_empty() && !ctrl_down && !shift_down {
+                    ctrl.state.drag_mode = DragMode::FileDragPending {
+                        pane: pid,
+                        start_x: x,
+                        start_y: y,
+                        paths: drag_paths,
+                    };
+                    unsafe { SetCapture(hwnd) };
+                }
+
                 ctrl.state.request_preview_for_focused();
             } else {
                 tab.selected.clear();
@@ -976,6 +1194,7 @@ fn handle_left_double_click(ctrl: &mut WindowController, x: f32, y: f32) {
         return;
     }
     let layout = ctrl.state.compute_layout();
+    let mode = ctrl.state.config.view_mode;
     let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
         (PaneId::Primary, Some(&layout.primary_pane)),
         (PaneId::Secondary, layout.secondary_pane.as_ref()),
@@ -983,7 +1202,7 @@ fn handle_left_double_click(ctrl: &mut WindowController, x: f32, y: f32) {
 
     for (pid, maybe_pl) in check_panes {
         let Some(pl) = maybe_pl else { continue };
-        if pl.header.contains(x, y) && x <= pl.viewport.right() {
+        if pl.header.h > 0.0 && pl.header.contains(x, y) && x <= pl.viewport.right() {
             if let Some(col) = pl.columns.iter().find(|c| c.resize_handle.contains(x, y)) {
                 ctrl.state.autofit_column(col.index, pid);
                 let updated = ctrl.state.compute_layout();
@@ -1001,9 +1220,11 @@ fn handle_left_double_click(ctrl: &mut WindowController, x: f32, y: f32) {
         }
         if pl.viewport.contains(x, y) {
             ctrl.state.active_pane = pid;
-            let row = ((y - pl.viewport.y + ctrl.state.pane(pid).scroll_y) / ROW_H).floor()
-                as isize;
-            if row >= 0 && (row as usize) < ctrl.state.pane(pid).filtered.len() {
+            let tab = ctrl.state.pane(pid);
+            if pl
+                .item_hit_test(mode, x, y, tab.scroll_y, tab.filtered.len())
+                .is_some()
+            {
                 open_focused_entry(ctrl);
             }
             return;
@@ -1017,6 +1238,7 @@ fn handle_right_down(ctrl: &mut WindowController, x: f32, y: f32) {
         return;
     }
     let layout = ctrl.state.compute_layout();
+    let mode = ctrl.state.config.view_mode;
     let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
         (PaneId::Primary, Some(&layout.primary_pane)),
         (PaneId::Secondary, layout.secondary_pane.as_ref()),
@@ -1026,11 +1248,12 @@ fn handle_right_down(ctrl: &mut WindowController, x: f32, y: f32) {
         let Some(pl) = maybe_pl else { continue };
         if pl.viewport.contains(x, y) {
             ctrl.state.active_pane = pid;
-            let row = ((y - pl.viewport.y + ctrl.state.pane(pid).scroll_y) / ROW_H).floor()
-                as isize;
+            let hit = {
+                let tab = ctrl.state.pane(pid);
+                pl.item_hit_test(mode, x, y, tab.scroll_y, tab.filtered.len())
+            };
             let tab = ctrl.state.pane_mut(pid);
-            if row >= 0 && (row as usize) < tab.filtered.len() {
-                let r = row as usize;
+            if let Some(r) = hit {
                 let entry_idx = tab.filtered[r];
                 if !tab.selected.contains(&entry_idx) {
                     tab.selected.clear();
@@ -1099,6 +1322,7 @@ fn transfer_to_other_pane(ctrl: &mut WindowController, hwnd: HWND, is_move: bool
 fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: PaletteAction) {
     match action {
         PaletteAction::ToggleDualPane => ctrl.state.toggle_dual_pane(),
+        PaletteAction::ToggleViewMode => ctrl.state.toggle_view_mode(),
         PaletteAction::SwapPanes => ctrl.state.swap_panes(),
         PaletteAction::SwitchActivePane => {
             if ctrl.state.config.dual_pane {
@@ -1109,6 +1333,9 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
         PaletteAction::CopyToOtherPane => transfer_to_other_pane(ctrl, hwnd, false),
         PaletteAction::MoveToOtherPane => transfer_to_other_pane(ctrl, hwnd, true),
         PaletteAction::TogglePreview => ctrl.state.toggle_preview(),
+        PaletteAction::ZoomInPreview => ctrl.state.adjust_preview_zoom(0.25),
+        PaletteAction::ZoomOutPreview => ctrl.state.adjust_preview_zoom(-0.25),
+        PaletteAction::ResetZoomPreview => ctrl.state.reset_preview_zoom(),
         PaletteAction::ToggleTheme => {
             ctrl.state.toggle_theme();
             apply_win11_dwm(hwnd, ctrl.state.config.theme);
@@ -1258,7 +1485,6 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
     let shift_down = key_down(VK_SHIFT.0);
     let alt_down = key_down(VK_MENU.0);
 
-    // Command Palette (Ctrl+K) toggles from anywhere
     if ctrl_down && vk == b'K' as u16 {
         if ctrl.state.cmd_palette.open {
             ctrl.state.cmd_palette.close();
@@ -1274,7 +1500,6 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         return true;
     }
 
-    // Active Command Palette navigation
     if ctrl.state.cmd_palette.open {
         match vk {
             x if x == VK_ESCAPE.0 => {
@@ -1319,7 +1544,6 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         return true;
     }
 
-    // Active text input modes
     if ctrl.state.input_mode != InputMode::None {
         if vk == VK_ESCAPE.0 {
             if ctrl.state.input_mode == InputMode::FilterBox {
@@ -1384,7 +1608,16 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         return false;
     }
 
-    // Global & File List Shortcuts
+    // View mode shortcuts: Ctrl+1 Details, Ctrl+2 Grid
+    if ctrl_down && vk == b'1' as u16 {
+        ctrl.state.set_view_mode(ViewMode::Details);
+        return true;
+    }
+    if ctrl_down && vk == b'2' as u16 {
+        ctrl.state.set_view_mode(ViewMode::Grid);
+        return true;
+    }
+
     if ctrl_down && shift_down && vk == b'T' as u16 {
         ctrl.state.reopen_closed_tab();
         return true;
@@ -1540,15 +1773,31 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         }
         x if x == VK_DOWN.0
             || x == VK_UP.0
+            || x == VK_LEFT.0
+            || x == VK_RIGHT.0
             || x == VK_HOME.0
             || x == VK_END.0
             || x == VK_PRIOR.0
             || x == VK_NEXT.0 =>
         {
+            let mode = ctrl.state.config.view_mode;
+            if mode == ViewMode::Details && (vk == VK_LEFT.0 || vk == VK_RIGHT.0) {
+                return false;
+            }
             let layout = ctrl.state.compute_layout();
             let pl = pane_layout_for(&layout, ctrl.state.active_pane);
             let vp_h = pl.viewport.h;
-            let page = ((vp_h / ROW_H) as usize).max(1);
+            let cols = if mode == ViewMode::Grid {
+                pl.grid_cols()
+            } else {
+                1
+            };
+            let page = if mode == ViewMode::Grid {
+                ((vp_h / crate::layout::GRID_CELL_H) as usize).max(1) * cols
+            } else {
+                ((vp_h / ROW_H) as usize).max(1)
+            };
+
             let tab = ctrl.state.active_mut();
             let count = tab.filtered.len();
             if count == 0 {
@@ -1556,8 +1805,12 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
             }
             let cur = tab.focused_row.unwrap_or(0);
             let next = if vk == VK_DOWN.0 {
-                (cur + 1).min(count - 1)
+                (cur + cols).min(count - 1)
             } else if vk == VK_UP.0 {
+                cur.saturating_sub(cols)
+            } else if vk == VK_RIGHT.0 {
+                (cur + 1).min(count - 1)
+            } else if vk == VK_LEFT.0 {
                 cur.saturating_sub(1)
             } else if vk == VK_HOME.0 {
                 0
@@ -1573,7 +1826,7 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
             tab.anchor_row = Some(next);
             tab.selected.clear();
             tab.selected.insert(tab.filtered[next]);
-            tab.ensure_row_visible(next, vp_h);
+            tab.ensure_item_visible(next, mode, cols, vp_h);
             ctrl.state.request_preview_for_focused();
             true
         }

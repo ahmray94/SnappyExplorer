@@ -4,21 +4,25 @@ use std::time::{Duration, Instant};
 
 use snappy_core::{
     sort_entries, split_breadcrumbs, AppConfig, DriveInfo, FileEntry, QuickPlace, SortColumn,
-    SortDirection, ThemeMode, ThemePalette,
+    SortDirection, ThemeMode, ThemePalette, ViewMode,
 };
 use snappy_fs::worker::DirLoadRequest;
 use snappy_fs::{enumerate_drives, known_places, DirWatcher, FsWorker};
-use snappy_preview::{PreviewData, PreviewRequest, PreviewWorker};
+use snappy_preview::{
+    is_thumb_image_ext, PreviewData, PreviewRequest, PreviewWorker, ThumbRequest, ThumbResult,
+    ThumbWorker,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::layout::{RectF, UiLayout, ROW_H};
+use crate::layout::{RectF, UiLayout, GRID_CELL_H, GRID_PAD, ROW_H};
 use crate::palette::PaletteState;
 
 pub const WM_APP_FS_DONE: u32 = 0x8001;
 pub const WM_APP_PREVIEW_DONE: u32 = 0x8002;
 pub const WM_APP_WATCH_PRIMARY: u32 = 0x8003;
 pub const WM_APP_WATCH_SECONDARY: u32 = 0x8004;
+pub const WM_APP_THUMB_DONE: u32 = 0x8005;
 
 pub const SECONDARY_TAB_ID: u64 = 0;
 
@@ -101,13 +105,69 @@ impl ContextMenu {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum DropTarget {
+    FolderItem {
+        pane: PaneId,
+        row: usize,
+        path: PathBuf,
+        label: String,
+    },
+    PaneRoot {
+        pane: PaneId,
+        path: PathBuf,
+        label: String,
+    },
+    SidebarPlace {
+        index: usize,
+        path: PathBuf,
+        label: String,
+    },
+    SidebarDrive {
+        index: usize,
+        path: PathBuf,
+        label: String,
+    },
+    Tab {
+        index: usize,
+        path: PathBuf,
+        label: String,
+    },
+}
+
+impl DropTarget {
+    pub fn dest_path(&self) -> &Path {
+        match self {
+            Self::FolderItem { path, .. }
+            | Self::PaneRoot { path, .. }
+            | Self::SidebarPlace { path, .. }
+            | Self::SidebarDrive { path, .. }
+            | Self::Tab { path, .. } => path,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::FolderItem { label, .. }
+            | Self::PaneRoot { label, .. }
+            | Self::SidebarPlace { label, .. }
+            | Self::SidebarDrive { label, .. }
+            | Self::Tab { label, .. } => label,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum DragMode {
     None,
     SidebarSplit,
     DualSplit,
     PreviewSplit,
     Scrollbar(PaneId),
+    PreviewPan {
+        last_x: f32,
+        last_y: f32,
+    },
     ColumnResize {
         col_idx: usize,
         start_x: f32,
@@ -125,6 +185,18 @@ pub enum DragMode {
         current_x: f32,
         grab_offset_x: f32,
         drop_slot: usize,
+    },
+    FileDragPending {
+        pane: PaneId,
+        start_x: f32,
+        start_y: f32,
+        paths: Vec<PathBuf>,
+    },
+    FileDrag {
+        source_pane: PaneId,
+        paths: Vec<PathBuf>,
+        current_x: f32,
+        current_y: f32,
     },
 }
 
@@ -221,10 +293,14 @@ impl Tab {
         }
     }
 
-    pub fn clamp_scroll(&mut self, viewport_h: f32) {
-        let content_h = self.filtered.len() as f32 * ROW_H;
+    pub fn clamp_scroll_for(&mut self, content_h: f32, viewport_h: f32) {
         let max_scroll = (content_h - viewport_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+    }
+
+    pub fn clamp_scroll(&mut self, viewport_h: f32) {
+        let content_h = self.filtered.len() as f32 * ROW_H;
+        self.clamp_scroll_for(content_h, viewport_h);
     }
 
     pub fn clamp_scroll_x(&mut self, total_cols_w: f32, viewport_w: f32) {
@@ -232,15 +308,30 @@ impl Tab {
         self.scroll_x = self.scroll_x.clamp(0.0, max_x);
     }
 
-    pub fn ensure_row_visible(&mut self, row: usize, viewport_h: f32) {
-        let top = row as f32 * ROW_H;
-        let bottom = top + ROW_H;
+    pub fn ensure_item_visible(&mut self, item: usize, mode: ViewMode, cols: usize, viewport_h: f32) {
+        let (top, bottom, content_h) = match mode {
+            ViewMode::Details => {
+                let top = item as f32 * ROW_H;
+                (top, top + ROW_H, self.filtered.len() as f32 * ROW_H)
+            }
+            ViewMode::Grid => {
+                let c = cols.max(1);
+                let r = item / c;
+                let total_rows = self.filtered.len().div_ceil(c);
+                let top = GRID_PAD + r as f32 * GRID_CELL_H;
+                (
+                    top,
+                    top + GRID_CELL_H,
+                    total_rows as f32 * GRID_CELL_H + GRID_PAD * 2.0,
+                )
+            }
+        };
         if top < self.scroll_y {
             self.scroll_y = top;
         } else if bottom > self.scroll_y + viewport_h {
             self.scroll_y = (bottom - viewport_h).max(0.0);
         }
-        self.clamp_scroll(viewport_h);
+        self.clamp_scroll_for(content_h, viewport_h);
     }
 
     pub fn selected_entries(&self) -> Vec<&FileEntry> {
@@ -313,6 +404,14 @@ pub struct AppState {
     pub preview_loading: bool,
     pub preview_scroll_y: f32,
     pub preview_pdf_page: usize,
+    pub preview_zoom: f32,
+    pub preview_pan_x: f32,
+    pub preview_pan_y: f32,
+
+    pub thumb_worker: ThumbWorker,
+    pub thumb_requested: HashSet<PathBuf>,
+    pub thumb_ready: Vec<ThumbResult>,
+    pub drop_target: Option<DropTarget>,
 
     pub input_mode: InputMode,
     pub input_buf: String,
@@ -403,6 +502,13 @@ impl AppState {
             preview_loading: false,
             preview_scroll_y: 0.0,
             preview_pdf_page: 0,
+            preview_zoom: 1.0,
+            preview_pan_x: 0.0,
+            preview_pan_y: 0.0,
+            thumb_worker: ThumbWorker::spawn(),
+            thumb_requested: HashSet::new(),
+            thumb_ready: Vec::new(),
+            drop_target: None,
             input_mode: InputMode::None,
             input_buf: String::new(),
             cmd_palette: PaletteState::default(),
@@ -487,12 +593,134 @@ impl AppState {
             self.config.sidebar_width,
             self.config.dual_pane,
             self.config.dual_split_ratio,
+            self.config.view_mode,
             self.config.show_preview_panel,
             self.config.preview_width,
             &self.config.columns,
             self.tabs[self.active_tab].scroll_x,
             self.secondary_tab.scroll_x,
         )
+    }
+
+    pub fn set_view_mode(&mut self, mode: ViewMode) {
+        if self.config.view_mode != mode {
+            self.config.view_mode = mode;
+            self.pane_mut(PaneId::Primary).scroll_y = 0.0;
+            self.pane_mut(PaneId::Secondary).scroll_y = 0.0;
+            self.config.save();
+        }
+    }
+
+    pub fn toggle_view_mode(&mut self) {
+        let next = match self.config.view_mode {
+            ViewMode::Details => ViewMode::Grid,
+            ViewMode::Grid => ViewMode::Details,
+        };
+        self.set_view_mode(next);
+    }
+
+    pub fn request_thumbnail_if_needed(&mut self, path: &Path, ext: &str) {
+        if !is_thumb_image_ext(ext) || self.thumb_requested.contains(path) {
+            return;
+        }
+        if self.thumb_requested.len() > 2000 {
+            self.thumb_requested.clear();
+        }
+        let pb = path.to_path_buf();
+        self.thumb_requested.insert(pb.clone());
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.thumb_worker.request(ThumbRequest {
+            path: pb,
+            notify: if hwnd_raw != 0 {
+                Some(Box::new(move || unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_APP_THUMB_DONE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }))
+            } else {
+                None
+            },
+        });
+    }
+
+    pub fn drain_thumb_results(&mut self) -> bool {
+        let mut got = false;
+        while let Some(res) = self.thumb_worker.try_recv() {
+            self.thumb_ready.push(res);
+            got = true;
+        }
+        got
+    }
+
+    pub fn resolve_drop_target(&self, layout: &UiLayout, x: f32, y: f32) -> Option<DropTarget> {
+        for (i, r) in layout.place_rects.iter().enumerate() {
+            if r.contains(x, y) {
+                let p = &self.places[i];
+                return Some(DropTarget::SidebarPlace {
+                    index: i,
+                    path: p.path.clone(),
+                    label: p.name.clone(),
+                });
+            }
+        }
+        for (i, r) in layout.drive_rects.iter().enumerate() {
+            if r.contains(x, y) {
+                let d = &self.drives[i];
+                return Some(DropTarget::SidebarDrive {
+                    index: i,
+                    path: d.root.clone(),
+                    label: format!("{} ({})", d.label, d.letter),
+                });
+            }
+        }
+        for t in &layout.tabs {
+            if t.rect.contains(x, y) {
+                let tab = &self.tabs[t.index];
+                return Some(DropTarget::Tab {
+                    index: t.index,
+                    path: tab.path.clone(),
+                    label: tab.title.clone(),
+                });
+            }
+        }
+
+        let check_panes: [(PaneId, Option<&crate::layout::PaneLayout>); 2] = [
+            (PaneId::Primary, Some(&layout.primary_pane)),
+            (PaneId::Secondary, layout.secondary_pane.as_ref()),
+        ];
+        for (pid, maybe_pl) in check_panes {
+            let Some(pl) = maybe_pl else { continue };
+            if !pl.area.contains(x, y) {
+                continue;
+            }
+            let tab = self.pane(pid);
+            if let Some(hit) = pl.item_hit_test(
+                self.config.view_mode,
+                x,
+                y,
+                tab.scroll_y,
+                tab.filtered.len(),
+            ) {
+                let entry = &tab.entries[tab.filtered[hit]];
+                if entry.is_dir {
+                    return Some(DropTarget::FolderItem {
+                        pane: pid,
+                        row: hit,
+                        path: entry.path.clone(),
+                        label: entry.name.clone(),
+                    });
+                }
+            }
+            return Some(DropTarget::PaneRoot {
+                pane: pid,
+                path: tab.path.clone(),
+                label: tab.title.clone(),
+            });
+        }
+        None
     }
 
     pub fn reorder_column(&mut self, from_idx: usize, drop_slot: usize) {
@@ -766,7 +994,10 @@ impl AppState {
         }
 
         self.preview_pdf_page = 0;
-        self.dispatch_preview(path, 0);
+        self.preview_zoom = 1.0;
+        self.preview_pan_x = 0.0;
+        self.preview_pan_y = 0.0;
+        self.dispatch_preview(path, 0, 1.0);
     }
 
     pub fn preview_step_pdf_page(&mut self, delta: isize) {
@@ -790,10 +1021,56 @@ impl AppState {
         }
         let path = existing.meta.path.clone();
         self.preview_pdf_page = next;
-        self.dispatch_preview(path, next);
+        self.preview_pan_x = 0.0;
+        self.preview_pan_y = 0.0;
+        self.dispatch_preview(path, next, self.preview_zoom);
     }
 
-    fn dispatch_preview(&mut self, path: PathBuf, page_index: usize) {
+    pub fn adjust_preview_zoom(&mut self, delta: f32) {
+        let is_zoomable = self.preview_data.as_ref().is_some_and(|p| {
+            matches!(
+                p.content,
+                snappy_preview::PreviewContent::PdfPage { .. }
+                    | snappy_preview::PreviewContent::Image { .. }
+            )
+        });
+        if !is_zoomable {
+            return;
+        }
+        let old = self.preview_zoom;
+        let next = (old + delta).clamp(0.5, 3.0);
+        if (next - old).abs() < 0.01 {
+            return;
+        }
+        self.preview_zoom = next;
+        if next <= 1.01 {
+            self.preview_pan_x = 0.0;
+            self.preview_pan_y = 0.0;
+        }
+        // Re-render PDF page at sharper DPI when crossing zoom tiers.
+        if let Some(p) = &self.preview_data {
+            if let snappy_preview::PreviewContent::PdfPage { page_index, .. } = p.content {
+                if (next > 1.35 && old <= 1.35) || (next <= 1.35 && old > 1.35) {
+                    let path = p.meta.path.clone();
+                    self.dispatch_preview(path, page_index, next);
+                }
+            }
+        }
+    }
+
+    pub fn reset_preview_zoom(&mut self) {
+        self.preview_zoom = 1.0;
+        self.preview_pan_x = 0.0;
+        self.preview_pan_y = 0.0;
+        if let Some(p) = &self.preview_data {
+            if let snappy_preview::PreviewContent::PdfPage { page_index, .. } = p.content {
+                let path = p.meta.path.clone();
+                self.dispatch_preview(path, page_index, 1.0);
+            }
+        }
+    }
+
+    fn dispatch_preview(&mut self, path: PathBuf, page_index: usize, zoom: f32) {
         self.preview_gen = self.preview_gen.wrapping_add(1);
         self.preview_loading = true;
         self.preview_scroll_y = 0.0;
@@ -803,6 +1080,7 @@ impl AppState {
             generation: self.preview_gen,
             path,
             page_index,
+            zoom,
             notify: if hwnd_raw != 0 {
                 Some(Box::new(move || unsafe {
                     let _ = PostMessageW(

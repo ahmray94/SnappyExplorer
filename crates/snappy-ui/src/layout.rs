@@ -1,4 +1,4 @@
-use snappy_core::{ColumnConfig, SortColumn};
+use snappy_core::{ColumnConfig, SortColumn, ViewMode};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RectF {
@@ -46,6 +46,9 @@ pub const DRIVE_ITEM_H: f32 = 44.0;
 pub const SPLITTER_W: f32 = 6.0;
 pub const MIN_COL_W: f32 = 64.0;
 pub const MAX_COL_W: f32 = 1200.0;
+pub const GRID_CELL_W: f32 = 132.0;
+pub const GRID_CELL_H: f32 = 128.0;
+pub const GRID_PAD: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ColumnLayout {
@@ -81,32 +84,45 @@ pub struct PaneLayout {
 }
 
 impl PaneLayout {
-    fn build(area: RectF, show_path_strip: bool, col_configs: &[ColumnConfig], scroll_x: f32) -> Self {
+    fn build(
+        area: RectF,
+        show_path_strip: bool,
+        view_mode: ViewMode,
+        col_configs: &[ColumnConfig],
+        scroll_x: f32,
+    ) -> Self {
         let strip_h = if show_path_strip { PANE_STRIP_H } else { 0.0 };
         let path_strip = RectF::new(area.x, area.y, area.w, strip_h);
         let header_y = area.y + strip_h;
-        let header = RectF::new(area.x, header_y, area.w, LIST_HEADER_H);
+        let header_h = if view_mode == ViewMode::Details {
+            LIST_HEADER_H
+        } else {
+            0.0
+        };
+        let header = RectF::new(area.x, header_y, area.w, header_h);
 
         let sb_track_w = 12.0;
         let mut columns = Vec::with_capacity(col_configs.len());
         let mut col_x = area.x - scroll_x;
         let mut total_columns_w = 0.0f32;
 
-        for (index, cfg) in col_configs.iter().enumerate() {
-            let cw = cfg.width.clamp(MIN_COL_W, MAX_COL_W);
-            let rect = RectF::new(col_x, header_y, cw, LIST_HEADER_H);
-            let resize_handle = RectF::new(rect.right() - 4.0, header_y, 8.0, LIST_HEADER_H);
-            columns.push(ColumnLayout {
-                index,
-                kind: cfg.kind,
-                rect,
-                resize_handle,
-            });
-            col_x += cw;
-            total_columns_w += cw;
+        if view_mode == ViewMode::Details {
+            for (index, cfg) in col_configs.iter().enumerate() {
+                let cw = cfg.width.clamp(MIN_COL_W, MAX_COL_W);
+                let rect = RectF::new(col_x, header_y, cw, LIST_HEADER_H);
+                let resize_handle = RectF::new(rect.right() - 4.0, header_y, 8.0, LIST_HEADER_H);
+                columns.push(ColumnLayout {
+                    index,
+                    kind: cfg.kind,
+                    rect,
+                    resize_handle,
+                });
+                col_x += cw;
+                total_columns_w += cw;
+            }
         }
 
-        let vp_y = header_y + LIST_HEADER_H;
+        let vp_y = header_y + header_h;
         let vp_h = (area.bottom() - vp_y).max(40.0);
         let viewport = RectF::new(area.x, vp_y, (area.w - sb_track_w).max(80.0), vp_h);
         let scrollbar_track = RectF::new(area.right() - sb_track_w, vp_y, sb_track_w, vp_h);
@@ -119,6 +135,76 @@ impl PaneLayout {
             total_columns_w,
             viewport,
             scrollbar_track,
+        }
+    }
+
+    pub fn grid_cols(&self) -> usize {
+        (((self.viewport.w - GRID_PAD) / GRID_CELL_W).floor() as usize).max(1)
+    }
+
+    pub fn grid_cell_rect(&self, index: usize, scroll_y: f32) -> RectF {
+        let cols = self.grid_cols();
+        let col = index % cols;
+        let row = index / cols;
+        let x = self.viewport.x + GRID_PAD + col as f32 * GRID_CELL_W;
+        let y = self.viewport.y + GRID_PAD + row as f32 * GRID_CELL_H - scroll_y;
+        RectF::new(x, y, GRID_CELL_W - 8.0, GRID_CELL_H - 8.0)
+    }
+
+    pub fn item_hit_test(
+        &self,
+        mode: ViewMode,
+        x: f32,
+        y: f32,
+        scroll_y: f32,
+        count: usize,
+    ) -> Option<usize> {
+        if !self.viewport.contains(x, y) || count == 0 {
+            return None;
+        }
+        match mode {
+            ViewMode::Details => {
+                let row = ((y - self.viewport.y + scroll_y) / ROW_H).floor() as isize;
+                if row >= 0 && (row as usize) < count {
+                    Some(row as usize)
+                } else {
+                    None
+                }
+            }
+            ViewMode::Grid => {
+                let rel_x = x - (self.viewport.x + GRID_PAD);
+                let rel_y = y - (self.viewport.y + GRID_PAD) + scroll_y;
+                if rel_x < 0.0 || rel_y < 0.0 {
+                    return None;
+                }
+                let cols = self.grid_cols();
+                let col = (rel_x / GRID_CELL_W).floor() as usize;
+                let row = (rel_y / GRID_CELL_H).floor() as usize;
+                if col >= cols {
+                    return None;
+                }
+                let idx = row * cols + col;
+                if idx < count && self.grid_cell_rect(idx, scroll_y).contains(x, y) {
+                    Some(idx)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    pub fn content_height(&self, mode: ViewMode, count: usize) -> f32 {
+        match mode {
+            ViewMode::Details => count as f32 * ROW_H,
+            ViewMode::Grid => {
+                if count == 0 {
+                    0.0
+                } else {
+                    let cols = self.grid_cols();
+                    let rows = count.div_ceil(cols);
+                    rows as f32 * GRID_CELL_H + GRID_PAD * 2.0
+                }
+            }
         }
     }
 }
@@ -150,6 +236,7 @@ pub struct UiLayout {
     pub crumbs: Vec<CrumbRect>,
     pub filter_box: RectF,
     pub btn_new_folder: RectF,
+    pub btn_view_toggle: RectF,
     pub btn_dual_toggle: RectF,
     pub btn_preview_toggle: RectF,
     pub btn_theme_toggle: RectF,
@@ -171,6 +258,9 @@ pub struct UiLayout {
     pub pdf_pager_bar: RectF,
     pub pdf_prev_btn: RectF,
     pub pdf_next_btn: RectF,
+    pub pdf_zoom_out_btn: RectF,
+    pub pdf_zoom_reset_btn: RectF,
+    pub pdf_zoom_in_btn: RectF,
 
     pub status_bar: RectF,
     pub palette: PaletteLayout,
@@ -188,6 +278,7 @@ impl UiLayout {
         sidebar_width: f32,
         dual_pane: bool,
         dual_split_ratio: f32,
+        view_mode: ViewMode,
         show_preview: bool,
         preview_width: f32,
         col_configs: &[ColumnConfig],
@@ -224,12 +315,13 @@ impl UiLayout {
         let btn_up = RectF::new(74.0, by, 28.0, 28.0);
         let btn_refresh = RectF::new(106.0, by, 28.0, 28.0);
 
-        // Right-side clean utility buttons (Theme, Preview, Split, New Folder, Filter)
+        // Right-side clean utility buttons (Theme, Preview, Split, Grid/List, New Folder, Filter)
         let btn_theme_toggle = RectF::new(w - 38.0, by, 28.0, 28.0);
-        let btn_preview_toggle = RectF::new(btn_theme_toggle.x - 76.0, by, 70.0, 28.0);
-        let btn_dual_toggle = RectF::new(btn_preview_toggle.x - 58.0, by, 52.0, 28.0);
-        let btn_new_folder = RectF::new(btn_dual_toggle.x - 34.0, by, 28.0, 28.0);
-        let filter_w = (w * 0.17).clamp(130.0, 220.0);
+        let btn_preview_toggle = RectF::new(btn_theme_toggle.x - 74.0, by, 68.0, 28.0);
+        let btn_dual_toggle = RectF::new(btn_preview_toggle.x - 56.0, by, 50.0, 28.0);
+        let btn_view_toggle = RectF::new(btn_dual_toggle.x - 54.0, by, 48.0, 28.0);
+        let btn_new_folder = RectF::new(btn_view_toggle.x - 34.0, by, 28.0, 28.0);
+        let filter_w = (w * 0.16).clamp(120.0, 210.0);
         let filter_box = RectF::new(btn_new_folder.x - filter_w - 8.0, by, filter_w, 28.0);
 
         let addr_x = btn_refresh.right() + 10.0;
@@ -293,18 +385,19 @@ impl UiLayout {
             let right_area = RectF::new(panes_x + left_w, body_y, right_w, body_h);
             let splitter = RectF::new(panes_x + left_w - 3.0, body_y, SPLITTER_W, body_h);
             (
-                PaneLayout::build(left_area, true, col_configs, primary_scroll_x),
+                PaneLayout::build(left_area, true, view_mode, col_configs, primary_scroll_x),
                 splitter,
                 Some(PaneLayout::build(
                     right_area,
                     true,
+                    view_mode,
                     col_configs,
                     secondary_scroll_x,
                 )),
             )
         } else {
             (
-                PaneLayout::build(panes_region, false, col_configs, primary_scroll_x),
+                PaneLayout::build(panes_region, false, view_mode, col_configs, primary_scroll_x),
                 RectF::default(),
                 None,
             )
@@ -346,17 +439,27 @@ impl UiLayout {
             RectF::default()
         };
         let pdf_prev_btn = if eff_preview_w > 0.0 {
-            RectF::new(pdf_pager_bar.x + 14.0, pdf_pager_bar.y + 7.0, 66.0, 26.0)
+            RectF::new(pdf_pager_bar.x + 10.0, pdf_pager_bar.y + 7.0, 52.0, 26.0)
         } else {
             RectF::default()
         };
         let pdf_next_btn = if eff_preview_w > 0.0 {
-            RectF::new(
-                pdf_pager_bar.right() - 80.0,
-                pdf_pager_bar.y + 7.0,
-                66.0,
-                26.0,
-            )
+            RectF::new(pdf_prev_btn.right() + 74.0, pdf_pager_bar.y + 7.0, 52.0, 26.0)
+        } else {
+            RectF::default()
+        };
+        let pdf_zoom_in_btn = if eff_preview_w > 0.0 {
+            RectF::new(pdf_pager_bar.right() - 34.0, pdf_pager_bar.y + 7.0, 24.0, 26.0)
+        } else {
+            RectF::default()
+        };
+        let pdf_zoom_reset_btn = if eff_preview_w > 0.0 {
+            RectF::new(pdf_zoom_in_btn.x - 46.0, pdf_pager_bar.y + 7.0, 42.0, 26.0)
+        } else {
+            RectF::default()
+        };
+        let pdf_zoom_out_btn = if eff_preview_w > 0.0 {
+            RectF::new(pdf_zoom_reset_btn.x - 28.0, pdf_pager_bar.y + 7.0, 24.0, 26.0)
         } else {
             RectF::default()
         };
@@ -392,6 +495,7 @@ impl UiLayout {
             crumbs,
             filter_box,
             btn_new_folder,
+            btn_view_toggle,
             btn_dual_toggle,
             btn_preview_toggle,
             btn_theme_toggle,
@@ -410,6 +514,9 @@ impl UiLayout {
             pdf_pager_bar,
             pdf_prev_btn,
             pdf_next_btn,
+            pdf_zoom_out_btn,
+            pdf_zoom_reset_btn,
+            pdf_zoom_in_btn,
             status_bar,
             palette: PaletteLayout {
                 modal: pal_modal,

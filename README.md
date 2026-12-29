@@ -5,11 +5,14 @@ An ultra-fast, ultra-low-resource, zero-clutter Windows 11 File Explorer alterna
 ## Highlights (v0.1 – v0.2)
 - **Tiny & Fast:** Single standalone executable (~7.7 MB), < 20 MB idle RAM, GPU-rendered virtualized file list, `FindFirstFileExW` (`FIND_FIRST_EX_LARGE_FETCH`) background directory scanner.
 - **100% Independent Built-In Preview Panel:** Zero reliance on Windows Preview Handlers, Microsoft Office, Adobe Acrobat, or Edge/WebView2:
-  - **Visual Multi-Page PDF Renderer** (`hayro` pure-Rust SIMD rasterizer) with page navigation (`‹ Prev` / `Next ›`, mouse wheel, `[` / `]`).
-  - **Native Image Viewer** (PNG, JPEG, WebP, GIF, BMP, ICO, TIFF) rendered directly to GPU `ID2D1Bitmap`.
+  - **Visual Multi-Page PDF Renderer** (`hayro` pure-Rust SIMD rasterizer) with page navigation (`‹ Prev` / `Next ›`, mouse wheel, `[` / `]`) and **Zoom & Pan** (`−` / `100%` / `+`, `Ctrl + Wheel`, click-drag pan).
+  - **Native Image Viewer** (PNG, JPEG, WebP, GIF, BMP, ICO, TIFF) with Zoom & Pan rendered directly to GPU `ID2D1Bitmap`.
+  - **Syntax-Highlighted Code & Markdown Viewer** (DirectWrite color spans + virtualized line-number gutter, zero external grammar bloat).
   - **Office & Archive Inspectors** (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.zip`).
-  - **Streaming Code / Text** (UTF-8 & UTF-16LE, safe on multi-GB logs) and **16-byte Hex Inspector**.
+  - **Streaming Text** (UTF-8 & UTF-16LE, safe on multi-GB logs) and **16-byte Hex Inspector**.
 - **Clean Power Features:**
+  - **Grid Thumbnail View & Details View** (`Ctrl+2` / `Ctrl+1` or `Grid`/`List` toolbar pill) with bounded async GPU LRU thumbnail cache.
+  - **Native Drag & Drop:** Drag files between Dual Panes, into folders, tabs, Quick Access, or Drives (hold `Ctrl` to copy), and drop files directly from Windows Explorer or Desktop (`WM_DROPFILES`).
   - **Dual-Pane Split** (`F3` / `Ctrl+\`) with draggable splitter, `Tab` pane switching, and `F6` / `Shift+F6` copy/move to opposite pane.
   - **Command Palette (`Ctrl+K`)** for zero-clutter keyboard access to every command and quick jump.
   - **Live Auto-Refresh** via kernel-event `FindFirstChangeNotificationW` (0% idle CPU).

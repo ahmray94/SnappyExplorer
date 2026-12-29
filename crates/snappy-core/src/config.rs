@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::model::SortColumn;
+use crate::model::{SortColumn, ViewMode};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ColumnConfig {
@@ -63,6 +63,8 @@ pub struct AppConfig {
     pub dual_split_ratio: f32,
     #[serde(default)]
     pub secondary_path: Option<PathBuf>,
+    #[serde(default)]
+    pub view_mode: ViewMode,
 }
 
 impl Default for AppConfig {
@@ -83,6 +85,7 @@ impl Default for AppConfig {
             dual_pane: false,
             dual_split_ratio: 0.5,
             secondary_path: None,
+            view_mode: ViewMode::Details,
         }
     }
 }

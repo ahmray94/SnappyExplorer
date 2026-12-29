@@ -52,6 +52,7 @@ pub fn render_pdf_page(
     path: &Path,
     file_size: u64,
     requested_page: usize,
+    zoom: f32,
 ) -> Result<(String, PreviewContent), String> {
     let pdf = PdfSessionCache::load_or_reuse(cache_slot, path, file_size)?;
     let pages = pdf.pages();
@@ -64,7 +65,8 @@ pub fn render_pdf_page(
     let page = &pages[page_index];
     let (pw, ph) = page.render_dimensions();
     let max_side = pw.max(ph).max(1.0);
-    let scale = (TARGET_MAX_DIM / max_side).clamp(0.4, 2.0);
+    let target_dim = (TARGET_MAX_DIM * zoom.clamp(1.0, 1.8)).min(2200.0);
+    let scale = (target_dim / max_side).clamp(0.4, 2.5);
 
     let pixmap = catch_unwind(AssertUnwindSafe(|| {
         let render_cache = RenderCache::new();

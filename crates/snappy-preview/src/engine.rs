@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use snappy_core::{format_bytes, FileKind};
 
+use crate::highlight::{highlight_source, language_label, HighlightedLine};
 use crate::office::{
     preview_docx, preview_odt, preview_pptx, preview_xlsx, preview_zip_listing,
 };
@@ -35,6 +36,10 @@ pub enum PreviewContent {
         page_index: usize,
         total_pages: usize,
     },
+    Code {
+        lines: Vec<HighlightedLine>,
+        language: String,
+    },
     Text {
         body: String,
         monospace: bool,
@@ -56,12 +61,13 @@ const MAX_IMAGE_DIM: u32 = 1400;
 /// without relying on Windows Preview Handlers, Microsoft Office, or external PDF apps.
 pub fn generate_preview(path: &Path) -> PreviewData {
     let mut cache = None;
-    generate_preview_with_cache(path, 0, &mut cache)
+    generate_preview_with_cache(path, 0, 1.0, &mut cache)
 }
 
 pub fn generate_preview_with_cache(
     path: &Path,
     page_index: usize,
+    zoom: f32,
     pdf_cache: &mut Option<PdfSessionCache>,
 ) -> PreviewData {
     let started = Instant::now();
@@ -125,7 +131,7 @@ pub fn generate_preview_with_cache(
             Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
             Err(e) => ("PPTX Preview Error".to_string(), PreviewContent::Error(e)),
         },
-        "pdf" => match render_pdf_page(pdf_cache, path, size, page_index) {
+        "pdf" => match render_pdf_page(pdf_cache, path, size, page_index, zoom) {
             Ok((b, c)) => (b, c),
             Err(e) => ("PDF Preview Error".to_string(), PreviewContent::Error(e)),
         },
@@ -133,7 +139,10 @@ pub fn generate_preview_with_cache(
             Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
             Err(e) => ("ZIP Preview Error".to_string(), PreviewContent::Error(e)),
         },
-        _ if matches!(kind, FileKind::Code | FileKind::Text) => read_text_or_hex(path, size, true),
+        _ if kind == FileKind::Code || matches!(ext.as_str(), "md" | "markdown") => {
+            read_highlighted_code(path, size, &ext)
+        }
+        _ if kind == FileKind::Text => read_text_or_hex(path, size, true),
         _ => read_text_or_hex(path, size, false),
     };
 
@@ -249,6 +258,41 @@ fn decode_image(path: &Path, size: u64) -> (String, PreviewContent) {
             PreviewContent::Error(format!("Unable to decode image: {e}")),
         ),
     }
+}
+
+fn read_highlighted_code(path: &Path, total_size: u64, ext: &str) -> (String, PreviewContent) {
+    let Ok(mut file) = File::open(path) else {
+        return (
+            "Unreadable".to_string(),
+            PreviewContent::Error("Permission denied or file is locked by another process.".into()),
+        );
+    };
+    let to_read = (total_size as usize).min(MAX_TEXT_BYTES);
+    let mut buf = vec![0u8; to_read];
+    let n = match file.read(&mut buf) {
+        Ok(n) => n,
+        Err(e) => {
+            return (
+                "Read Error".to_string(),
+                PreviewContent::Error(format!("Read error: {e}")),
+            )
+        }
+    };
+    buf.truncate(n);
+    if buf[..n.min(4096)].contains(&0) {
+        return read_text_or_hex(path, total_size, false);
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let lang = language_label(ext).to_string();
+    let lines = highlight_source(&text, ext);
+    let badge = format!("{lang} (Syntax Highlighted)  •  {} lines", lines.len());
+    (
+        badge,
+        PreviewContent::Code {
+            lines,
+            language: lang,
+        },
+    )
 }
 
 fn read_text_or_hex(path: &Path, total_size: u64, expect_text: bool) -> (String, PreviewContent) {

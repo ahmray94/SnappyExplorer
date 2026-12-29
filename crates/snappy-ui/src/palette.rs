@@ -5,11 +5,15 @@ use snappy_core::{DriveInfo, QuickPlace};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteAction {
     ToggleDualPane,
+    ToggleViewMode,
     SwapPanes,
     SwitchActivePane,
     CopyToOtherPane,
     MoveToOtherPane,
     TogglePreview,
+    ZoomInPreview,
+    ZoomOutPreview,
+    ResetZoomPreview,
     ToggleTheme,
     ToggleHidden,
     TogglePerfHud,
@@ -90,10 +94,34 @@ impl PaletteState {
                 PaletteAction::ToggleDualPane,
             ),
             PaletteEntry::new(
+                "Switch Details / Grid Thumbnail View",
+                "View",
+                "Ctrl+2",
+                PaletteAction::ToggleViewMode,
+            ),
+            PaletteEntry::new(
                 "Toggle Independent Preview Panel",
                 "View",
                 "Space",
                 PaletteAction::TogglePreview,
+            ),
+            PaletteEntry::new(
+                "Zoom In Preview (PDF / Image)",
+                "Preview",
+                "Ctrl+Wheel",
+                PaletteAction::ZoomInPreview,
+            ),
+            PaletteEntry::new(
+                "Zoom Out Preview (PDF / Image)",
+                "Preview",
+                "Ctrl+Wheel",
+                PaletteAction::ZoomOutPreview,
+            ),
+            PaletteEntry::new(
+                "Reset Preview Zoom (100%)",
+                "Preview",
+                "",
+                PaletteAction::ResetZoomPreview,
             ),
             PaletteEntry::new(
                 "Switch Dark / Light Theme",
