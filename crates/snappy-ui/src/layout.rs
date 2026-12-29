@@ -228,6 +228,7 @@ pub struct UiLayout {
     pub new_tab_btn: RectF,
 
     pub toolbar: RectF,
+    pub btn_sidebar_toggle: RectF,
     pub btn_back: RectF,
     pub btn_forward: RectF,
     pub btn_up: RectF,
@@ -275,6 +276,7 @@ impl UiLayout {
         crumb_labels: &[String],
         place_count: usize,
         drive_count: usize,
+        show_sidebar: bool,
         sidebar_width: f32,
         dual_pane: bool,
         dual_split_ratio: f32,
@@ -310,10 +312,11 @@ impl UiLayout {
         // 2. Toolbar
         let toolbar = RectF::new(0.0, TAB_BAR_H, w, TOOLBAR_H);
         let by = TAB_BAR_H + 8.0;
-        let btn_back = RectF::new(10.0, by, 28.0, 28.0);
-        let btn_forward = RectF::new(42.0, by, 28.0, 28.0);
-        let btn_up = RectF::new(74.0, by, 28.0, 28.0);
-        let btn_refresh = RectF::new(106.0, by, 28.0, 28.0);
+        let btn_sidebar_toggle = RectF::new(10.0, by, 28.0, 28.0);
+        let btn_back = RectF::new(42.0, by, 28.0, 28.0);
+        let btn_forward = RectF::new(74.0, by, 28.0, 28.0);
+        let btn_up = RectF::new(106.0, by, 28.0, 28.0);
+        let btn_refresh = RectF::new(138.0, by, 28.0, 28.0);
 
         // Right-side clean utility buttons (Theme, Preview, Split, Grid/List, New Folder, Filter)
         let btn_theme_toggle = RectF::new(w - 38.0, by, 28.0, 28.0);
@@ -343,37 +346,55 @@ impl UiLayout {
             cx += est_w + 10.0;
         }
 
-        // 3. Main body (Sidebar + 1 or 2 Panes + Optional Preview Panel)
+        // 3. Main body (Optional Collapsible Sidebar + 1 or 2 Panes + Wide Expandable Preview Panel)
         let body_y = TAB_BAR_H + TOOLBAR_H;
         let body_h = (h - body_y - STATUS_BAR_H).max(100.0);
 
-        let sb_w = sidebar_width.clamp(160.0, 320.0);
-        let sidebar = RectF::new(0.0, body_y, sb_w, body_h);
-        let sidebar_splitter = RectF::new(sb_w - 2.0, body_y, SPLITTER_W, body_h);
+        let sb_w = if show_sidebar {
+            sidebar_width.clamp(160.0, 320.0)
+        } else {
+            0.0
+        };
+        let sidebar = if show_sidebar {
+            RectF::new(0.0, body_y, sb_w, body_h)
+        } else {
+            RectF::default()
+        };
+        let sidebar_splitter = if show_sidebar {
+            RectF::new(sb_w - 2.0, body_y, SPLITTER_W, body_h)
+        } else {
+            RectF::default()
+        };
 
-        let mut place_rects = Vec::with_capacity(place_count);
-        let mut sy = body_y + 30.0;
-        for _ in 0..place_count {
-            place_rects.push(RectF::new(8.0, sy, sb_w - 16.0, SIDEBAR_ITEM_H));
-            sy += SIDEBAR_ITEM_H + 2.0;
+        let mut place_rects = Vec::new();
+        let mut drive_rects = Vec::new();
+        if show_sidebar {
+            place_rects.reserve(place_count);
+            let mut sy = body_y + 30.0;
+            for _ in 0..place_count {
+                place_rects.push(RectF::new(8.0, sy, sb_w - 16.0, SIDEBAR_ITEM_H));
+                sy += SIDEBAR_ITEM_H + 2.0;
+            }
+
+            sy += 28.0;
+            drive_rects.reserve(drive_count);
+            for _ in 0..drive_count {
+                drive_rects.push(RectF::new(8.0, sy, sb_w - 16.0, DRIVE_ITEM_H));
+                sy += DRIVE_ITEM_H + 4.0;
+            }
         }
 
-        sy += 28.0;
-        let mut drive_rects = Vec::with_capacity(drive_count);
-        for _ in 0..drive_count {
-            drive_rects.push(RectF::new(8.0, sy, sb_w - 16.0, DRIVE_ITEM_H));
-            sy += DRIVE_ITEM_H + 4.0;
-        }
-
-        let min_panes_w = if dual_pane { 440.0 } else { 280.0 };
-        let eff_preview_w = if show_preview && w > sb_w + min_panes_w + 220.0 {
-            preview_width.clamp(240.0, (w - sb_w - min_panes_w).max(240.0))
+        // Allow Preview Panel to expand across most of the window (leaving a usable 150px list strip).
+        let min_panes_w = if dual_pane { 260.0 } else { 150.0 };
+        let max_preview_w = (w - sb_w - min_panes_w).max(0.0);
+        let eff_preview_w = if show_preview && max_preview_w >= 200.0 {
+            preview_width.clamp(220.0, max_preview_w)
         } else {
             0.0
         };
 
         let panes_x = sb_w;
-        let panes_w = (w - sb_w - eff_preview_w).max(200.0);
+        let panes_w = (w - sb_w - eff_preview_w).max(120.0);
         let panes_region = RectF::new(panes_x, body_y, panes_w, body_h);
 
         let show_dual = dual_pane && panes_w >= 380.0;
@@ -487,6 +508,7 @@ impl UiLayout {
             tabs,
             new_tab_btn,
             toolbar,
+            btn_sidebar_toggle,
             btn_back,
             btn_forward,
             btn_up,

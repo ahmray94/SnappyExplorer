@@ -232,7 +232,7 @@ unsafe extern "system" fn wnd_proc(
                         | DragMode::PreviewSplit
                         | DragMode::ColumnResize { .. }
                 ) || ctrl.state.hover_col_divider.is_some()
-                    || layout.sidebar_splitter.contains(mx, my)
+                    || (layout.sidebar_splitter.w > 0.0 && layout.sidebar_splitter.contains(mx, my))
                     || (layout.dual_splitter.w > 0.0 && layout.dual_splitter.contains(mx, my))
                     || (layout.preview_splitter.w > 0.0 && layout.preview_splitter.contains(mx, my));
                 let cursor_id = if want_size_we { IDC_SIZEWE } else { IDC_ARROW };
@@ -672,7 +672,9 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
             return;
         }
         DragMode::PreviewSplit => {
-            ctrl.state.config.preview_width = (ctrl.state.width - x).clamp(240.0, 680.0);
+            let min_list = if ctrl.state.config.dual_pane { 260.0 } else { 150.0 };
+            let max_prev = (ctrl.state.width - layout.sidebar.w - min_list).max(220.0);
+            ctrl.state.config.preview_width = (ctrl.state.width - x).clamp(220.0, max_prev);
             return;
         }
         DragMode::PreviewScrollbar => {
@@ -905,7 +907,7 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         return;
     }
 
-    if layout.sidebar_splitter.contains(x, y) {
+    if layout.sidebar_splitter.w > 0.0 && layout.sidebar_splitter.contains(x, y) {
         ctrl.state.drag_mode = DragMode::SidebarSplit;
         unsafe { SetCapture(hwnd) };
         return;
@@ -1009,6 +1011,10 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
     }
 
     // Toolbar buttons
+    if layout.btn_sidebar_toggle.contains(x, y) {
+        ctrl.state.toggle_sidebar();
+        return;
+    }
     if layout.btn_back.contains(x, y) {
         ctrl.state.go_back();
         return;
@@ -1355,6 +1361,7 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
     match action {
         PaletteAction::ToggleDualPane => ctrl.state.toggle_dual_pane(),
         PaletteAction::ToggleViewMode => ctrl.state.toggle_view_mode(),
+        PaletteAction::ToggleSidebar => ctrl.state.toggle_sidebar(),
         PaletteAction::SwapPanes => ctrl.state.swap_panes(),
         PaletteAction::SwitchActivePane => {
             if ctrl.state.config.dual_pane {
@@ -1693,6 +1700,10 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
     }
     if vk == VK_F6.0 {
         transfer_to_other_pane(ctrl, hwnd, shift_down);
+        return true;
+    }
+    if ctrl_down && vk == b'B' as u16 {
+        ctrl.state.toggle_sidebar();
         return true;
     }
     if ctrl_down && vk == b'L' as u16 {

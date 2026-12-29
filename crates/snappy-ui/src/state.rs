@@ -599,6 +599,7 @@ impl AppState {
             &labels,
             self.places.len(),
             self.drives.len(),
+            self.config.show_sidebar,
             self.config.sidebar_width,
             self.config.dual_pane,
             self.config.dual_split_ratio,
@@ -973,6 +974,11 @@ impl AppState {
             ThemeMode::Light => ThemeMode::Dark,
         };
         self.palette = ThemePalette::from_mode(self.config.theme);
+        self.config.save();
+    }
+
+    pub fn toggle_sidebar(&mut self) {
+        self.config.show_sidebar = !self.config.show_sidebar;
         self.config.save();
     }
 

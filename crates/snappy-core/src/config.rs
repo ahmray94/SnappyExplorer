@@ -40,10 +40,16 @@ fn default_split_ratio() -> f32 {
     0.5
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme: ThemeMode,
     pub show_hidden: bool,
+    #[serde(default = "default_true")]
+    pub show_sidebar: bool,
     pub show_preview_panel: bool,
     pub show_perf_hud: bool,
     pub sidebar_width: f32,
@@ -72,6 +78,7 @@ impl Default for AppConfig {
         Self {
             theme: ThemeMode::Dark,
             show_hidden: false,
+            show_sidebar: true,
             show_preview_panel: true,
             show_perf_hud: true,
             sidebar_width: 216.0,

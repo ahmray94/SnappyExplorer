@@ -68,7 +68,9 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
 
     draw_tab_bar(d2d, state, layout);
     draw_toolbar(d2d, state, layout);
-    draw_sidebar(d2d, state, layout);
+    if layout.sidebar.w > 0.0 {
+        draw_sidebar(d2d, state, layout);
+    }
 
     draw_pane(
         d2d,
@@ -252,6 +254,13 @@ fn draw_toolbar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
     let can_fwd = tab.history_idx + 1 < tab.history.len();
     let can_up = tab.path.parent().is_some();
 
+    draw_toggle_pill(
+        d2d,
+        state,
+        layout.btn_sidebar_toggle,
+        "☰",
+        state.config.show_sidebar,
+    );
     draw_icon_btn(d2d, state, layout.btn_back, "←", can_back);
     draw_icon_btn(d2d, state, layout.btn_forward, "→", can_fwd);
     draw_icon_btn(d2d, state, layout.btn_up, "↑", can_up);
@@ -1092,13 +1101,21 @@ fn draw_preview_panel(
 ) {
     let pal = state.palette;
     d2d.fill_rect(layout.preview_panel, pal.preview_bg);
+    let prev_split_active = state.drag_mode == DragMode::PreviewSplit
+        || layout
+            .preview_splitter
+            .contains(state.hover_pos.0, state.hover_pos.1);
     d2d.draw_line(
         layout.preview_panel.x + 0.5,
         layout.preview_panel.y,
         layout.preview_panel.x + 0.5,
         layout.preview_panel.bottom(),
-        1.0,
-        pal.border_subtle,
+        if prev_split_active { 2.0 } else { 1.0 },
+        if prev_split_active {
+            pal.accent
+        } else {
+            pal.border_subtle
+        },
     );
 
     if state.preview_loading && state.preview_data.is_none() {

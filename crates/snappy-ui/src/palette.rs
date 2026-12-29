@@ -6,6 +6,7 @@ use snappy_core::{DriveInfo, QuickPlace};
 pub enum PaletteAction {
     ToggleDualPane,
     ToggleViewMode,
+    ToggleSidebar,
     SwapPanes,
     SwitchActivePane,
     CopyToOtherPane,
@@ -98,6 +99,12 @@ impl PaletteState {
                 "View",
                 "Ctrl+2",
                 PaletteAction::ToggleViewMode,
+            ),
+            PaletteEntry::new(
+                "Toggle Left Sidebar",
+                "View",
+                "Ctrl+B",
+                PaletteAction::ToggleSidebar,
             ),
             PaletteEntry::new(
                 "Toggle Independent Preview Panel",
