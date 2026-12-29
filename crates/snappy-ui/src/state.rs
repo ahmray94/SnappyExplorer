@@ -16,6 +16,11 @@ use snappy_preview::{
     PreviewWorker, ThumbRequest, ThumbResult, ThumbWorker,
 };
 use snappy_shell::{UpdateEvent, UpdateInfo, UpdateWorker};
+use snappy_tools::{
+    compare_folders, preview_batch_rename, DuplicateReport, DuplicateWorker, FileHashes,
+    FolderDiffReport, HashWorker, RenamePreviewItem, RenameRule, TagColor, TagStore, TreemapData,
+    TreemapWorker,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -30,6 +35,7 @@ pub const WM_APP_THUMB_DONE: u32 = 0x8005;
 pub const WM_APP_UPDATE_EVENT: u32 = 0x8006;
 pub const WM_APP_SEARCH_DONE: u32 = 0x8007;
 pub const WM_APP_SIZES_DONE: u32 = 0x8008;
+pub const WM_APP_TOOL_DONE: u32 = 0x8009;
 
 pub const SECONDARY_TAB_ID: u64 = 0;
 
@@ -51,6 +57,65 @@ pub enum InputMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchRenameField {
+    Find,
+    Replace,
+    Prefix,
+    Suffix,
+}
+
+impl BatchRenameField {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Find => Self::Replace,
+            Self::Replace => Self::Prefix,
+            Self::Prefix => Self::Suffix,
+            Self::Suffix => Self::Find,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ToolModal {
+    None,
+    BatchRename {
+        paths: Vec<PathBuf>,
+        rule: RenameRule,
+        active_field: BatchRenameField,
+        previews: Vec<RenamePreviewItem>,
+        scroll_y: f32,
+        last_undo: Vec<(PathBuf, PathBuf)>,
+    },
+    Hashes {
+        loading: bool,
+        path: PathBuf,
+        result: Option<Result<FileHashes, String>>,
+        compare_buf: String,
+        compare_focused: bool,
+    },
+    Duplicates {
+        loading: bool,
+        root: PathBuf,
+        report: Option<DuplicateReport>,
+        scroll_y: f32,
+        marked: HashSet<PathBuf>,
+    },
+    Treemap {
+        loading: bool,
+        root: PathBuf,
+        data: Option<TreemapData>,
+        hovered: Option<usize>,
+    },
+    FolderDiff {
+        loading: bool,
+        left: PathBuf,
+        right: PathBuf,
+        report: Option<FolderDiffReport>,
+        scroll_y: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextAction {
     Open,
     OpenContainingFolder,
@@ -61,6 +126,11 @@ pub enum ContextAction {
     CopyToOtherPane,
     MoveToOtherPane,
     Rename,
+    BatchRename,
+    ComputeHashes,
+    DiskTreemap,
+    FindDuplicates,
+    LabelColor(TagColor),
     CopyPath,
     OpenTerminal,
     Properties,
@@ -467,6 +537,13 @@ pub struct AppState {
     pub update_worker: Option<UpdateWorker>,
     pub update_available: Option<UpdateInfo>,
     pub update_installing: bool,
+
+    pub tag_store: TagStore,
+    pub hash_worker: HashWorker,
+    pub dup_worker: DuplicateWorker,
+    pub treemap_worker: TreemapWorker,
+    pub tool_gen: u64,
+    pub tool_modal: ToolModal,
 }
 
 impl AppState {
@@ -569,7 +646,206 @@ impl AppState {
             update_worker: None,
             update_available: None,
             update_installing: false,
+            tag_store: TagStore::load(),
+            hash_worker: HashWorker::spawn(),
+            dup_worker: DuplicateWorker::spawn(),
+            treemap_worker: TreemapWorker::spawn(),
+            tool_gen: 0,
+            tool_modal: ToolModal::None,
         }
+    }
+
+    pub fn close_tool_modal(&mut self) {
+        self.dup_worker.cancel();
+        self.treemap_worker.cancel();
+        self.tool_modal = ToolModal::None;
+    }
+
+    pub fn open_batch_rename(&mut self) {
+        let paths: Vec<PathBuf> = self
+            .active()
+            .selected_entries()
+            .into_iter()
+            .map(|e| e.path.clone())
+            .collect();
+        let target_paths = if !paths.is_empty() {
+            paths
+        } else {
+            self.active()
+                .filtered
+                .iter()
+                .take(200)
+                .filter_map(|&idx| self.active().entries.get(idx).map(|e| e.path.clone()))
+                .collect()
+        };
+        if target_paths.is_empty() {
+            self.show_toast("No files to batch rename.");
+            return;
+        }
+        let rule = RenameRule::default();
+        let previews = preview_batch_rename(&target_paths, &rule);
+        self.tool_modal = ToolModal::BatchRename {
+            paths: target_paths,
+            rule,
+            active_field: BatchRenameField::Find,
+            previews,
+            scroll_y: 0.0,
+            last_undo: Vec::new(),
+        };
+    }
+
+    pub fn refresh_batch_rename_preview(&mut self) {
+        if let ToolModal::BatchRename {
+            paths,
+            rule,
+            previews,
+            ..
+        } = &mut self.tool_modal
+        {
+            *previews = preview_batch_rename(paths, rule);
+        }
+    }
+
+    pub fn open_hash_tool(&mut self) {
+        let Some(entry) = self.active().focused_entry() else {
+            self.show_toast("Select a file to compute checksums.");
+            return;
+        };
+        if entry.is_dir {
+            self.show_toast("Select a file (not a folder) to compute checksums.");
+            return;
+        }
+        let path = entry.path.clone();
+        self.tool_gen = self.tool_gen.wrapping_add(1);
+        let gen = self.tool_gen;
+        let hwnd_val = self.hwnd.0 as isize;
+        self.tool_modal = ToolModal::Hashes {
+            loading: true,
+            path: path.clone(),
+            result: None,
+            compare_buf: String::new(),
+            compare_focused: false,
+        };
+        self.hash_worker.request(gen, path, hwnd_val, WM_APP_TOOL_DONE);
+    }
+
+    pub fn open_treemap(&mut self, root: PathBuf) {
+        self.tool_gen = self.tool_gen.wrapping_add(1);
+        let gen = self.tool_gen;
+        let hwnd_val = self.hwnd.0 as isize;
+        let show_hidden = self.config.show_hidden;
+        self.tool_modal = ToolModal::Treemap {
+            loading: true,
+            root: root.clone(),
+            data: None,
+            hovered: None,
+        };
+        self.treemap_worker
+            .request(gen, root, show_hidden, hwnd_val, WM_APP_TOOL_DONE);
+    }
+
+    pub fn open_duplicates(&mut self, root: PathBuf) {
+        self.tool_gen = self.tool_gen.wrapping_add(1);
+        let gen = self.tool_gen;
+        let hwnd_val = self.hwnd.0 as isize;
+        let show_hidden = self.config.show_hidden;
+        self.tool_modal = ToolModal::Duplicates {
+            loading: true,
+            root: root.clone(),
+            report: None,
+            scroll_y: 0.0,
+            marked: HashSet::new(),
+        };
+        self.dup_worker
+            .request(gen, root, show_hidden, hwnd_val, WM_APP_TOOL_DONE);
+    }
+
+    pub fn open_folder_diff(&mut self) {
+        let left = self.tabs[self.active_tab].path.clone();
+        let right = if self.config.dual_pane {
+            self.secondary_tab.path.clone()
+        } else {
+            self.secondary_tab.path.clone()
+        };
+        let report = compare_folders(&left, &right, self.config.show_hidden);
+        self.tool_modal = ToolModal::FolderDiff {
+            loading: false,
+            left,
+            right,
+            report: Some(report),
+            scroll_y: 0.0,
+        };
+    }
+
+    pub fn set_selected_tag_color(&mut self, color: TagColor) {
+        let paths: Vec<PathBuf> = self
+            .active()
+            .selected_entries()
+            .into_iter()
+            .map(|e| e.path.clone())
+            .collect();
+        if paths.is_empty() {
+            self.show_toast("Select one or more items to label.");
+            return;
+        }
+        for p in &paths {
+            self.tag_store.set(p, color);
+        }
+        self.tag_store.save();
+        if color == TagColor::None {
+            self.show_toast(format!("Cleared label on {} item(s)", paths.len()));
+        } else {
+            self.show_toast(format!("Labeled {} item(s) {}", paths.len(), color.label()));
+        }
+    }
+
+    pub fn drain_tool_events(&mut self) -> bool {
+        let mut updated = false;
+        while let Some((gen, res)) = self.hash_worker.try_recv() {
+            if gen == self.tool_gen {
+                if let ToolModal::Hashes {
+                    loading, result, ..
+                } = &mut self.tool_modal
+                {
+                    *loading = false;
+                    *result = Some(res);
+                    updated = true;
+                }
+            }
+        }
+        while let Some((gen, report)) = self.dup_worker.try_recv() {
+            if gen == self.tool_gen {
+                if let ToolModal::Duplicates {
+                    loading,
+                    report: slot,
+                    marked,
+                    ..
+                } = &mut self.tool_modal
+                {
+                    *loading = false;
+                    marked.clear();
+                    *slot = Some(report);
+                    updated = true;
+                }
+            }
+        }
+        while let Some((gen, data)) = self.treemap_worker.try_recv() {
+            if gen == self.tool_gen {
+                if let ToolModal::Treemap {
+                    loading,
+                    data: slot,
+                    hovered,
+                    ..
+                } = &mut self.tool_modal
+                {
+                    *loading = false;
+                    *hovered = None;
+                    *slot = Some(data);
+                    updated = true;
+                }
+            }
+        }
+        updated
     }
 
     pub fn init_updater(&mut self, hwnd: HWND) {
@@ -1634,6 +1910,48 @@ impl AppState {
                 separator_before: true,
             });
             items.push(ContextMenuItem {
+                label: "Batch Rename…",
+                shortcut: "Ctrl+R",
+                action: ContextAction::BatchRename,
+                danger: false,
+                separator_before: false,
+            });
+            items.push(ContextMenuItem {
+                label: "Compute Checksums…",
+                shortcut: "",
+                action: ContextAction::ComputeHashes,
+                danger: false,
+                separator_before: false,
+            });
+            items.push(ContextMenuItem {
+                label: "Label: Red",
+                shortcut: "",
+                action: ContextAction::LabelColor(TagColor::Red),
+                danger: false,
+                separator_before: true,
+            });
+            items.push(ContextMenuItem {
+                label: "Label: Green",
+                shortcut: "",
+                action: ContextAction::LabelColor(TagColor::Green),
+                danger: false,
+                separator_before: false,
+            });
+            items.push(ContextMenuItem {
+                label: "Label: Blue",
+                shortcut: "",
+                action: ContextAction::LabelColor(TagColor::Blue),
+                danger: false,
+                separator_before: false,
+            });
+            items.push(ContextMenuItem {
+                label: "Clear Label",
+                shortcut: "",
+                action: ContextAction::LabelColor(TagColor::None),
+                danger: false,
+                separator_before: false,
+            });
+            items.push(ContextMenuItem {
                 label: "Copy Full Path",
                 shortcut: "Ctrl+Shift+C",
                 action: ContextAction::CopyPath,
@@ -1682,6 +2000,20 @@ impl AppState {
                 action: ContextAction::OpenTerminal,
                 danger: false,
                 separator_before: true,
+            });
+            items.push(ContextMenuItem {
+                label: "Disk Space Treemap…",
+                shortcut: "Alt+D",
+                action: ContextAction::DiskTreemap,
+                danger: false,
+                separator_before: false,
+            });
+            items.push(ContextMenuItem {
+                label: "Find Duplicates…",
+                shortcut: "",
+                action: ContextAction::FindDuplicates,
+                danger: false,
+                separator_before: false,
             });
             items.push(ContextMenuItem {
                 label: "Copy Folder Path",

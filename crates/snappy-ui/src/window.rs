@@ -37,9 +37,9 @@ use crate::layout::{PaneLayout, MAX_COL_W, MIN_COL_W, ROW_H};
 use crate::palette::PaletteAction;
 use crate::render;
 use crate::state::{
-    AppState, ContextAction, DragMode, InputMode, PaneId, WM_APP_FS_DONE, WM_APP_PREVIEW_DONE,
-    WM_APP_SEARCH_DONE, WM_APP_SIZES_DONE, WM_APP_THUMB_DONE, WM_APP_UPDATE_EVENT,
-    WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
+    AppState, ContextAction, DragMode, InputMode, PaneId, ToolModal, WM_APP_FS_DONE,
+    WM_APP_PREVIEW_DONE, WM_APP_SEARCH_DONE, WM_APP_SIZES_DONE, WM_APP_THUMB_DONE,
+    WM_APP_TOOL_DONE, WM_APP_UPDATE_EVENT, WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
 };
 
 const TIMER_HUD: usize = 1;
@@ -341,6 +341,13 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
 
+        WM_APP_TOOL_DONE => {
+            if ctrl.state.drain_tool_events() {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
         WM_APP_WATCH_PRIMARY => {
             if let Some(w) = &ctrl.state.primary_watcher {
                 if w.drain_changed().is_some() {
@@ -495,6 +502,11 @@ unsafe extern "system" fn wnd_proc(
 
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as u16 as i16) as f32 / 120.0;
+            if !matches!(ctrl.state.tool_modal, ToolModal::None) {
+                crate::tool_modal::handle_modal_wheel(&mut ctrl.state, delta);
+                invalidate(hwnd);
+                return LRESULT(0);
+            }
             let layout = ctrl.state.compute_layout();
             let (mx, my) = ctrl.state.hover_pos;
             if layout.preview_panel.w > 0.0 && layout.preview_panel.contains(mx, my) {
@@ -667,6 +679,11 @@ fn pane_layout_for<'a>(layout: &'a crate::layout::UiLayout, id: PaneId) -> &'a P
 fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
     ctrl.state.hover_pos = (x, y);
     let layout = ctrl.state.compute_layout();
+
+    if !matches!(ctrl.state.tool_modal, ToolModal::None) {
+        crate::tool_modal::handle_modal_mouse_move(&mut ctrl.state, &layout, x, y);
+        return;
+    }
 
     if ctrl.state.cmd_palette.open {
         let pl = &layout.palette;
@@ -883,6 +900,11 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
 
 fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
     let layout = ctrl.state.compute_layout();
+
+    if !matches!(ctrl.state.tool_modal, ToolModal::None) {
+        crate::tool_modal::handle_modal_click(&mut ctrl.state, hwnd, &layout, x, y);
+        return;
+    }
 
     if ctrl.state.cmd_palette.open {
         let pl = &layout.palette;
@@ -1452,6 +1474,18 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
             ctrl.state.config.save();
             ctrl.state.show_toast("Reset columns to default");
         }
+        PaletteAction::OpenBatchRename => ctrl.state.open_batch_rename(),
+        PaletteAction::OpenHashTool => ctrl.state.open_hash_tool(),
+        PaletteAction::OpenTreemap => {
+            let root = ctrl.state.active().path.clone();
+            ctrl.state.open_treemap(root);
+        }
+        PaletteAction::OpenDuplicates => {
+            let root = ctrl.state.active().path.clone();
+            ctrl.state.open_duplicates(root);
+        }
+        PaletteAction::OpenFolderDiff => ctrl.state.open_folder_diff(),
+        PaletteAction::SetTagColor(color) => ctrl.state.set_selected_tag_color(color),
         PaletteAction::CheckForUpdates => ctrl.state.check_for_updates_manual(),
         PaletteAction::InstallAvailableUpdate => ctrl.state.start_update_install(),
         PaletteAction::JumpTo(path) => ctrl.state.navigate_to(path, true),
@@ -1516,6 +1550,17 @@ fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: Conte
                 ctrl.state.input_mode = InputMode::Rename(path);
             }
         }
+        ContextAction::BatchRename => ctrl.state.open_batch_rename(),
+        ContextAction::ComputeHashes => ctrl.state.open_hash_tool(),
+        ContextAction::DiskTreemap => {
+            let root = ctrl.state.active().path.clone();
+            ctrl.state.open_treemap(root);
+        }
+        ContextAction::FindDuplicates => {
+            let root = ctrl.state.active().path.clone();
+            ctrl.state.open_duplicates(root);
+        }
+        ContextAction::LabelColor(color) => ctrl.state.set_selected_tag_color(color),
         ContextAction::CopyPath => {
             let text = ctrl
                 .state
@@ -1575,6 +1620,10 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
     let ctrl_down = key_down(VK_CONTROL.0);
     let shift_down = key_down(VK_SHIFT.0);
     let alt_down = key_down(VK_MENU.0);
+
+    if !matches!(ctrl.state.tool_modal, ToolModal::None) {
+        return crate::tool_modal::handle_modal_key(&mut ctrl.state, vk);
+    }
 
     if ctrl_down && vk == b'K' as u16 {
         if ctrl.state.cmd_palette.open {
@@ -1841,6 +1890,15 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         ctrl.state.toggle_preview();
         return true;
     }
+    if ctrl_down && vk == b'R' as u16 {
+        ctrl.state.open_batch_rename();
+        return true;
+    }
+    if alt_down && vk == b'D' as u16 {
+        let root = ctrl.state.active().path.clone();
+        ctrl.state.open_treemap(root);
+        return true;
+    }
     if alt_down && vk == b'S' as u16 {
         ctrl.state.toggle_folder_sizes();
         return true;
@@ -1966,6 +2024,10 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
 fn handle_char(ctrl: &mut WindowController, ch: char) -> bool {
     if ch.is_control() {
         return false;
+    }
+
+    if !matches!(ctrl.state.tool_modal, ToolModal::None) {
+        return crate::tool_modal::handle_modal_char(&mut ctrl.state, ch);
     }
 
     if ctrl.state.cmd_palette.open {

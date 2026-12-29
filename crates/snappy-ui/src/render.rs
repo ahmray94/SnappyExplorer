@@ -126,6 +126,10 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
         draw_command_palette(d2d, state, layout);
     }
 
+    if !matches!(state.tool_modal, crate::state::ToolModal::None) {
+        crate::tool_modal::draw_tool_modal(d2d, state, layout);
+    }
+
     if let DragMode::FileDrag {
         paths,
         current_x,
@@ -906,12 +910,23 @@ fn draw_pane(
                             if entry.is_hidden {
                                 name_color[3] = 0.55;
                             }
+                            let tag = state.tag_store.get(&entry.path);
+                            let name_offset = if tag != snappy_tools::TagColor::None {
+                                d2d.fill_rounded(
+                                    RectF::new(col.rect.x + 36.0, ry + 11.0, 8.0, 8.0),
+                                    4.0,
+                                    tag.rgba(),
+                                );
+                                50.0
+                            } else {
+                                36.0
+                            };
                             d2d.draw_text(
                                 &entry.name,
                                 RectF::new(
-                                    col.rect.x + 36.0,
+                                    col.rect.x + name_offset,
                                     ry,
-                                    (col.rect.w - 42.0).max(8.0),
+                                    (col.rect.w - name_offset - 6.0).max(8.0),
                                     ROW_H,
                                 ),
                                 &d2d.font_ui,
@@ -1097,6 +1112,14 @@ fn draw_pane(
                 }
 
                 // Centered 2-line filename label
+                let tag = state.tag_store.get(&entry.path);
+                if tag != snappy_tools::TagColor::None {
+                    d2d.fill_rounded(
+                        RectF::new(card.right() - 16.0, card.y + 8.0, 9.0, 9.0),
+                        4.5,
+                        tag.rgba(),
+                    );
+                }
                 let label_rect = RectF::new(card.x + 6.0, card.y + 84.0, card.w - 12.0, 32.0);
                 let mut name_color = pal.text_primary;
                 if entry.is_hidden {

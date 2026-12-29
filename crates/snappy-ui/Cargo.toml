@@ -9,4 +9,5 @@ snappy-fs.workspace = true
 snappy-index.workspace = true
 snappy-shell.workspace = true
 snappy-preview.workspace = true
+snappy-tools.workspace = true
 windows.workspace = true

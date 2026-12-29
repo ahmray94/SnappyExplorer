@@ -1,0 +1,16 @@
+[package]
+name = "snappy-tools"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+snappy-core.workspace = true
+snappy-fs.workspace = true
+blake3.workspace = true
+sha2.workspace = true
+md-5.workspace = true
+crc32fast.workspace = true
+regex.workspace = true
+serde.workspace = true
+toml.workspace = true
+windows.workspace = true

@@ -31,6 +31,12 @@ pub enum PaletteAction {
     OpenTerminal,
     Refresh,
     ResetColumns,
+    OpenBatchRename,
+    OpenHashTool,
+    OpenTreemap,
+    OpenDuplicates,
+    OpenFolderDiff,
+    SetTagColor(snappy_tools::TagColor),
     CheckForUpdates,
     InstallAvailableUpdate,
     JumpTo(PathBuf),
@@ -200,6 +206,36 @@ impl PaletteState {
                 PaletteAction::CopyPath,
             ),
             PaletteEntry::new(
+                "Batch Rename Selected Files…",
+                "Tools",
+                "Ctrl+R",
+                PaletteAction::OpenBatchRename,
+            ),
+            PaletteEntry::new(
+                "Disk Space Treemap Analyzer…",
+                "Tools",
+                "Alt+D",
+                PaletteAction::OpenTreemap,
+            ),
+            PaletteEntry::new(
+                "Find Duplicate Files (BLAKE3)…",
+                "Tools",
+                "",
+                PaletteAction::OpenDuplicates,
+            ),
+            PaletteEntry::new(
+                "Compute File Checksums (CRC32/MD5/SHA256/BLAKE3)…",
+                "Tools",
+                "",
+                PaletteAction::OpenHashTool,
+            ),
+            PaletteEntry::new(
+                "Compare & Sync Left/Right Folders…",
+                "Tools",
+                "",
+                PaletteAction::OpenFolderDiff,
+            ),
+            PaletteEntry::new(
                 "Open Current Folder in Terminal",
                 "Tools",
                 "",
@@ -269,6 +305,20 @@ impl PaletteState {
                     PaletteAction::SwitchActivePane,
                 ),
             );
+        }
+
+        for color in snappy_tools::TagColor::ALL {
+            let label = if color == snappy_tools::TagColor::None {
+                "Label Selected: Clear Label".to_string()
+            } else {
+                format!("Label Selected: {}", color.label())
+            };
+            entries.push(PaletteEntry::new(
+                label,
+                "Tags",
+                "",
+                PaletteAction::SetTagColor(color),
+            ));
         }
 
         for p in places {

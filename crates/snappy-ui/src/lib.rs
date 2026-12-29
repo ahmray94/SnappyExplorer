@@ -3,6 +3,7 @@ pub mod layout;
 pub mod palette;
 pub mod render;
 pub mod state;
+pub mod tool_modal;
 pub mod window;
 
 use std::path::PathBuf;
