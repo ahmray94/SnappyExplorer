@@ -1559,22 +1559,51 @@ fn draw_status_bar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
 
     d2d.draw_text(
         &left_text,
-        RectF::new(14.0, layout.status_bar.y, layout.width * 0.55, layout.status_bar.h),
+        RectF::new(14.0, layout.status_bar.y, layout.width * 0.42, layout.status_bar.h),
         &d2d.font_small,
         pal.text_secondary,
     );
 
+    if let Some(info) = &state.update_available {
+        let pill = layout.update_pill;
+        let hovered = pill.contains(state.hover_pos.0, state.hover_pos.1);
+        d2d.fill_rounded(
+            pill,
+            10.0,
+            if hovered { pal.accent } else { pal.accent_soft },
+        );
+        d2d.stroke_rounded(pill, 10.0, 1.0, pal.accent);
+        let label = if state.update_installing {
+            "Downloading…".to_string()
+        } else {
+            format!("⬆ Update {}", info.tag)
+        };
+        d2d.draw_text(
+            &label,
+            pill,
+            &d2d.font_small,
+            if hovered {
+                [0.05, 0.07, 0.10, 1.0]
+            } else {
+                pal.accent
+            },
+        );
+    }
+
     if state.config.show_perf_hud {
         let hud = format!(
-            "RAM: {:.1} MB   •   Scan: {:.1} ms   •   Frame: {:.2} ms   •   Live Watch",
-            state.ram_mb, tab.load_ms, state.last_render_ms
+            "v{}  •  RAM: {:.1} MB  •  Scan: {:.1} ms  •  Frame: {:.2} ms",
+            snappy_shell::APP_VERSION,
+            state.ram_mb,
+            tab.load_ms,
+            state.last_render_ms
         );
         d2d.draw_text(
             &hud,
             RectF::new(
-                layout.width * 0.45,
+                layout.width * 0.56,
                 layout.status_bar.y,
-                layout.width * 0.55 - 14.0,
+                layout.width * 0.44 - 14.0,
                 layout.status_bar.h,
             ),
             &d2d.font_small_right,

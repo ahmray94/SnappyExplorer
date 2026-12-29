@@ -12,6 +12,7 @@ use snappy_preview::{
     is_thumb_image_ext, PdfPageBitmap, PreviewContent, PreviewData, PreviewEvent, PreviewJob,
     PreviewWorker, ThumbRequest, ThumbResult, ThumbWorker,
 };
+use snappy_shell::{UpdateEvent, UpdateInfo, UpdateWorker};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -23,6 +24,7 @@ pub const WM_APP_PREVIEW_DONE: u32 = 0x8002;
 pub const WM_APP_WATCH_PRIMARY: u32 = 0x8003;
 pub const WM_APP_WATCH_SECONDARY: u32 = 0x8004;
 pub const WM_APP_THUMB_DONE: u32 = 0x8005;
+pub const WM_APP_UPDATE_EVENT: u32 = 0x8006;
 
 pub const SECONDARY_TAB_ID: u64 = 0;
 
@@ -436,6 +438,10 @@ pub struct AppState {
 
     pub ram_mb: f64,
     pub last_render_ms: f64,
+
+    pub update_worker: Option<UpdateWorker>,
+    pub update_available: Option<UpdateInfo>,
+    pub update_installing: bool,
 }
 
 impl AppState {
@@ -533,7 +539,88 @@ impl AppState {
             toast: None,
             ram_mb: snappy_shell::current_process_ram_mb(),
             last_render_ms: 0.0,
+            update_worker: None,
+            update_available: None,
+            update_installing: false,
         }
+    }
+
+    pub fn init_updater(&mut self, hwnd: HWND) {
+        let worker = UpdateWorker::spawn(hwnd, WM_APP_UPDATE_EVENT);
+        if self.config.auto_check_updates {
+            worker.check(false);
+        }
+        self.update_worker = Some(worker);
+    }
+
+    pub fn check_for_updates_manual(&mut self) {
+        self.show_toast("Checking GitHub Releases for updates…");
+        if let Some(w) = &self.update_worker {
+            w.check(true);
+        }
+    }
+
+    pub fn start_update_install(&mut self) {
+        if self.update_installing {
+            return;
+        }
+        let Some(info) = self.update_available.clone() else {
+            self.check_for_updates_manual();
+            return;
+        };
+        self.update_installing = true;
+        self.show_toast(format!("Downloading SnappyExplorer {}…", info.tag));
+        if let Some(w) = &self.update_worker {
+            w.install(info);
+        }
+    }
+
+    /// Returns `true` if the installer was launched and the window should close cleanly.
+    pub fn drain_update_events(&mut self) -> (bool, bool) {
+        let mut updated = false;
+        let mut should_exit = false;
+        let mut events = Vec::new();
+        if let Some(w) = &self.update_worker {
+            while let Some(ev) = w.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            updated = true;
+            match ev {
+                UpdateEvent::Available(info) => {
+                    self.update_installing = false;
+                    self.show_toast(format!(
+                        "Update {} available — click the status bar pill to install",
+                        info.tag
+                    ));
+                    self.update_available = Some(info);
+                }
+                UpdateEvent::UpToDate { manual } => {
+                    if manual {
+                        self.show_toast(format!(
+                            "You're on the latest version (v{})",
+                            snappy_shell::APP_VERSION
+                        ));
+                    }
+                }
+                UpdateEvent::InstallLaunched => {
+                    self.update_installing = false;
+                    should_exit = true;
+                }
+                UpdateEvent::OpenedReleasePage => {
+                    self.update_installing = false;
+                    self.show_toast("Opened GitHub Releases in your browser");
+                }
+                UpdateEvent::Error { manual, message } => {
+                    self.update_installing = false;
+                    if manual {
+                        self.show_toast(format!("Update check failed: {message}"));
+                    }
+                }
+            }
+        }
+        (updated, should_exit)
     }
 
     pub fn init_watchers(&mut self, hwnd: HWND) {

@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassW, SetCursor,
     SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
     CW_USEDEFAULT, GWLP_USERDATA, HTCLIENT, IDC_ARROW, IDC_SIZEWE, MSG, SW_SHOW, WM_CHAR,
@@ -38,7 +38,7 @@ use crate::palette::PaletteAction;
 use crate::render;
 use crate::state::{
     AppState, ContextAction, DragMode, InputMode, PaneId, WM_APP_FS_DONE, WM_APP_PREVIEW_DONE,
-    WM_APP_THUMB_DONE, WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
+    WM_APP_THUMB_DONE, WM_APP_UPDATE_EVENT, WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
 };
 
 const TIMER_HUD: usize = 1;
@@ -177,6 +177,7 @@ unsafe extern "system" fn wnd_proc(
             DragAcceptFiles(hwnd, true);
             let _ = SetTimer(hwnd, TIMER_HUD, 1000, None);
             ctrl.state.init_watchers(hwnd);
+            ctrl.state.init_updater(hwnd);
             ctrl.state.trigger_load_visible();
         }
         return LRESULT(0);
@@ -310,6 +311,16 @@ unsafe extern "system" fn wnd_proc(
 
         WM_APP_THUMB_DONE => {
             if ctrl.state.drain_thumb_results() {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_APP_UPDATE_EVENT => {
+            let (updated, should_exit) = ctrl.state.drain_update_events();
+            if should_exit {
+                let _ = DestroyWindow(hwnd);
+            } else if updated {
                 invalidate(hwnd);
             }
             LRESULT(0)
@@ -990,6 +1001,12 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         return;
     }
 
+    // Status bar clickable Update pill
+    if ctrl.state.update_available.is_some() && layout.update_pill.contains(x, y) {
+        ctrl.state.start_update_install();
+        return;
+    }
+
     // Tabs
     for t in &layout.tabs {
         if ctrl.state.tabs.len() > 1 && t.close_rect.contains(x, y) {
@@ -1414,6 +1431,8 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
             ctrl.state.config.save();
             ctrl.state.show_toast("Reset columns to default");
         }
+        PaletteAction::CheckForUpdates => ctrl.state.check_for_updates_manual(),
+        PaletteAction::InstallAvailableUpdate => ctrl.state.start_update_install(),
         PaletteAction::JumpTo(path) => ctrl.state.navigate_to(path, true),
     }
 }
@@ -1532,10 +1551,16 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         } else {
             ctrl.state.context_menu = None;
             ctrl.state.input_mode = InputMode::None;
+            let avail = ctrl
+                .state
+                .update_available
+                .as_ref()
+                .map(|u| u.latest_version.as_str());
             ctrl.state.cmd_palette.open_with(
                 &ctrl.state.places,
                 &ctrl.state.drives,
                 ctrl.state.config.dual_pane,
+                avail,
             );
         }
         return true;

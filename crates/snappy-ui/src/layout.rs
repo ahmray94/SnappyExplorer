@@ -264,6 +264,7 @@ pub struct UiLayout {
     pub pdf_zoom_in_btn: RectF,
 
     pub status_bar: RectF,
+    pub update_pill: RectF,
     pub palette: PaletteLayout,
 }
 
@@ -486,6 +487,7 @@ impl UiLayout {
         };
 
         let status_bar = RectF::new(0.0, h - STATUS_BAR_H, w, STATUS_BAR_H);
+        let update_pill = RectF::new((w - 138.0) * 0.5, status_bar.y + 4.0, 138.0, 20.0);
 
         // Command Palette centered modal geometry
         let pal_w = 540.0f32.min(w - 40.0);
@@ -540,6 +542,7 @@ impl UiLayout {
             pdf_zoom_reset_btn,
             pdf_zoom_in_btn,
             status_bar,
+            update_pill,
             palette: PaletteLayout {
                 modal: pal_modal,
                 input: pal_input,

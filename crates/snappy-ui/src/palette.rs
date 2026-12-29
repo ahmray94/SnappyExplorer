@@ -28,6 +28,8 @@ pub enum PaletteAction {
     OpenTerminal,
     Refresh,
     ResetColumns,
+    CheckForUpdates,
+    InstallAvailableUpdate,
     JumpTo(PathBuf),
 }
 
@@ -82,7 +84,13 @@ impl Default for PaletteState {
 }
 
 impl PaletteState {
-    pub fn open_with(&mut self, places: &[QuickPlace], drives: &[DriveInfo], dual_pane: bool) {
+    pub fn open_with(
+        &mut self,
+        places: &[QuickPlace],
+        drives: &[DriveInfo],
+        dual_pane: bool,
+        available_update: Option<&str>,
+    ) {
         let mut entries = vec![
             PaletteEntry::new(
                 if dual_pane {
@@ -183,7 +191,25 @@ impl PaletteState {
                 "",
                 PaletteAction::ResetColumns,
             ),
+            PaletteEntry::new(
+                "Check for Updates (GitHub Releases)",
+                "App",
+                "",
+                PaletteAction::CheckForUpdates,
+            ),
         ];
+
+        if let Some(ver) = available_update {
+            entries.insert(
+                0,
+                PaletteEntry::new(
+                    format!("Install Update v{ver} (Download & Upgrade MSI)"),
+                    "Update",
+                    "",
+                    PaletteAction::InstallAvailableUpdate,
+                ),
+            );
+        }
 
         if dual_pane {
             entries.insert(
