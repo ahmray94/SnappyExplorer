@@ -37,9 +37,10 @@ use crate::layout::{PaneLayout, MAX_COL_W, MIN_COL_W, ROW_H};
 use crate::palette::PaletteAction;
 use crate::render;
 use crate::state::{
-    AppState, ContextAction, DragMode, InputMode, PaneId, ToolModal, WM_APP_FS_DONE,
-    WM_APP_PREVIEW_DONE, WM_APP_SEARCH_DONE, WM_APP_SIZES_DONE, WM_APP_THUMB_DONE,
-    WM_APP_TOOL_DONE, WM_APP_UPDATE_EVENT, WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
+    AppState, ContextAction, DragMode, InputMode, PaneId, ToolModal, UndoOp, WM_APP_FS_DONE,
+    WM_APP_GIT_DONE, WM_APP_PREVIEW_DONE, WM_APP_SEARCH_DONE, WM_APP_SIZES_DONE, WM_APP_THUMB_DONE,
+    WM_APP_TOOL_DONE, WM_APP_TRANSFER_EVENT, WM_APP_UPDATE_EVENT, WM_APP_WATCH_PRIMARY,
+    WM_APP_WATCH_SECONDARY,
 };
 
 const TIMER_HUD: usize = 1;
@@ -179,6 +180,7 @@ unsafe extern "system" fn wnd_proc(
             let _ = SetTimer(hwnd, TIMER_HUD, 1000, None);
             ctrl.state.init_watchers(hwnd);
             ctrl.state.init_updater(hwnd);
+            ctrl.state.init_transfer_worker(hwnd);
             ctrl.state.trigger_load_visible();
         }
         return LRESULT(0);
@@ -348,6 +350,20 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
 
+        WM_APP_TRANSFER_EVENT => {
+            if ctrl.state.drain_transfer_events() {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_APP_GIT_DONE => {
+            if ctrl.state.drain_git_events() {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
         WM_APP_WATCH_PRIMARY => {
             if let Some(w) = &ctrl.state.primary_watcher {
                 if w.drain_changed().is_some() {
@@ -431,23 +447,17 @@ unsafe extern "system" fn wnd_proc(
                                 .collect();
                             if !valid_sources.is_empty() {
                                 let is_copy = key_down(VK_CONTROL.0);
-                                match snappy_shell::transfer_files(
-                                    hwnd,
-                                    &valid_sources,
-                                    &dest_dir,
-                                    !is_copy,
-                                ) {
-                                    Ok(()) => {
-                                        ctrl.state.show_toast(format!(
-                                            "{} {} item(s) → {}",
-                                            if is_copy { "Copied" } else { "Moved" },
-                                            valid_sources.len(),
-                                            dest_label
-                                        ));
-                                        ctrl.state.trigger_load_visible();
-                                    }
-                                    Err(e) => ctrl.state.show_toast(e),
-                                }
+                                let kind = if is_copy {
+                                    snappy_transfer::TransferKind::Copy
+                                } else {
+                                    snappy_transfer::TransferKind::Move
+                                };
+                                ctrl.state.enqueue_transfer(valid_sources, dest_dir, kind);
+                                ctrl.state.show_toast(format!(
+                                    "Queued {} → {}",
+                                    if is_copy { "copy" } else { "move" },
+                                    dest_label
+                                ));
                             }
                         }
                     }
@@ -637,18 +647,18 @@ fn handle_external_drop(ctrl: &mut WindowController, hwnd: HWND, hdrop: HDROP) {
     }
 
     let is_move = key_down(VK_SHIFT.0);
-    match snappy_shell::transfer_files(hwnd, &valid, &dest_dir, is_move) {
-        Ok(()) => {
-            ctrl.state.show_toast(format!(
-                "{} {} dropped item(s) → {}",
-                if is_move { "Moved" } else { "Copied" },
-                valid.len(),
-                label
-            ));
-            ctrl.state.trigger_load_visible();
-        }
-        Err(e) => ctrl.state.show_toast(e),
-    }
+    let kind = if is_move {
+        snappy_transfer::TransferKind::Move
+    } else {
+        snappy_transfer::TransferKind::Copy
+    };
+    let _ = hwnd;
+    ctrl.state.enqueue_transfer(valid, dest_dir, kind);
+    ctrl.state.show_toast(format!(
+        "Queued {} → {}",
+        if is_move { "move" } else { "copy" },
+        label
+    ));
 }
 
 fn invalidate(hwnd: HWND) {
@@ -903,6 +913,10 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
 
     if !matches!(ctrl.state.tool_modal, ToolModal::None) {
         crate::tool_modal::handle_modal_click(&mut ctrl.state, hwnd, &layout, x, y);
+        return;
+    }
+
+    if crate::transfer_ui::handle_transfer_click(&mut ctrl.state, &layout, x, y) {
         return;
     }
 
@@ -1205,6 +1219,33 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
             return;
         }
 
+        if pl.viewport.contains(x, y) && mode == ViewMode::Columns {
+            let (col1, col2, col3) = pl.miller_columns();
+            if col1.contains(x, y) {
+                let row = ((y - col1.y) / ROW_H).floor() as usize;
+                if let Some(target) = ctrl.state.miller_parent_entries.get(row).map(|e| (e.path.clone(), e.is_dir)) {
+                    if target.1 {
+                        ctrl.state.navigate_to(target.0, true);
+                    }
+                }
+                return;
+            }
+            if col3.contains(x, y) {
+                let row = ((y - col3.y) / ROW_H).floor() as usize;
+                if let Some(target) = ctrl.state.miller_child_entries.get(row).map(|e| (e.path.clone(), e.is_dir)) {
+                    if target.1 {
+                        ctrl.state.navigate_to(target.0, true);
+                    } else if snappy_archive::is_supported_archive_file(&target.0) {
+                        ctrl.state.navigate_to(snappy_archive::make_virtual_path(&target.0, ""), true);
+                    }
+                }
+                return;
+            }
+            if !col2.contains(x, y) {
+                return;
+            }
+        }
+
         if pl.viewport.contains(x, y) {
             let ctrl_down = key_down(VK_CONTROL.0);
             let shift_down = key_down(VK_SHIFT.0);
@@ -1258,6 +1299,7 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
                     unsafe { SetCapture(hwnd) };
                 }
 
+                ctrl.state.refresh_miller_columns();
                 ctrl.state.request_preview_for_focused();
             } else {
                 tab.selected.clear();
@@ -1355,6 +1397,7 @@ fn handle_right_down(ctrl: &mut WindowController, x: f32, y: f32) {
                     tab.focused_row = Some(r);
                     tab.anchor_row = Some(r);
                 }
+                ctrl.state.refresh_miller_columns();
                 ctrl.state.request_preview_for_focused();
                 ctrl.state.open_context_menu(x, y, true);
             } else {
@@ -1377,12 +1420,17 @@ fn open_focused_entry(ctrl: &mut WindowController) {
     };
     if is_dir {
         ctrl.state.navigate_to(path, true);
+    } else if snappy_archive::parse_virtual_path(&path).is_some() {
+        ctrl.state.show_toast("Right-click → Extract Here to open files inside archives.");
+    } else if snappy_archive::is_supported_archive_file(&path) {
+        let vpath = snappy_archive::make_virtual_path(&path, "");
+        ctrl.state.navigate_to(vpath, true);
     } else if let Err(e) = snappy_shell::open_item(&path) {
         ctrl.state.show_toast(e);
     }
 }
 
-fn transfer_to_other_pane(ctrl: &mut WindowController, hwnd: HWND, is_move: bool) {
+fn transfer_to_other_pane(ctrl: &mut WindowController, _hwnd: HWND, is_move: bool) {
     if !ctrl.state.config.dual_pane {
         ctrl.state.show_toast("Enable Dual-Pane (F3) to transfer between panes.");
         return;
@@ -1400,24 +1448,83 @@ fn transfer_to_other_pane(ctrl: &mut WindowController, hwnd: HWND, is_move: bool
     }
     let dest_pane = ctrl.state.opposite_pane_id();
     let target_dir = ctrl.state.pane(dest_pane).path.clone();
-    match snappy_shell::transfer_files(hwnd, &sources, &target_dir, is_move) {
-        Ok(()) => {
-            ctrl.state.show_toast(format!(
-                "{} {} item(s) to other pane",
-                if is_move { "Moved" } else { "Copied" },
-                sources.len()
-            ));
-            ctrl.state.trigger_load_visible();
-        }
-        Err(e) => ctrl.state.show_toast(e),
-    }
+    let kind = if is_move {
+        snappy_transfer::TransferKind::Move
+    } else {
+        snappy_transfer::TransferKind::Copy
+    };
+    ctrl.state.enqueue_transfer(sources, target_dir, kind);
 }
 
 fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: PaletteAction) {
     match action {
         PaletteAction::ToggleDualPane => ctrl.state.toggle_dual_pane(),
         PaletteAction::ToggleViewMode => ctrl.state.toggle_view_mode(),
+        PaletteAction::SetViewDetails => ctrl.state.set_view_mode(ViewMode::Details),
+        PaletteAction::SetViewGrid => ctrl.state.set_view_mode(ViewMode::Grid),
+        PaletteAction::SetViewColumns => ctrl.state.set_view_mode(ViewMode::Columns),
         PaletteAction::ToggleSidebar => ctrl.state.toggle_sidebar(),
+        PaletteAction::ToggleTransferQueue => {
+            ctrl.state.show_transfer_queue = !ctrl.state.show_transfer_queue;
+        }
+        PaletteAction::ToggleVerifyTransfers => {
+            ctrl.state.config.verify_transfers_blake3 = !ctrl.state.config.verify_transfers_blake3;
+            ctrl.state.config.save();
+            ctrl.state.show_toast(if ctrl.state.config.verify_transfers_blake3 {
+                "BLAKE3 transfer verification enabled"
+            } else {
+                "BLAKE3 transfer verification disabled"
+            });
+        }
+        PaletteAction::ToggleDevMode => {
+            ctrl.state.config.dev_mode = !ctrl.state.config.dev_mode;
+            ctrl.state.config.save();
+            if ctrl.state.config.dev_mode {
+                ctrl.state.request_git_status_if_enabled();
+                ctrl.state.show_toast("Developer Mode enabled (Git badges & WSL/POSIX paths)");
+            } else {
+                ctrl.state.git_status = snappy_tools::GitDirStatus::default();
+                ctrl.state.show_toast("Developer Mode disabled");
+            }
+        }
+        PaletteAction::RememberFolderFormat => ctrl.state.remember_current_folder_format(),
+        PaletteAction::ResetFolderFormat => ctrl.state.reset_current_folder_format(),
+        PaletteAction::ToggleDefaultFileManager => {
+            if snappy_shell::is_default_file_manager() {
+                match snappy_shell::restore_windows_explorer_default() {
+                    Ok(()) => ctrl.state.show_toast("Restored Windows Explorer as default"),
+                    Err(e) => ctrl.state.show_toast(e),
+                }
+            } else if let Ok(exe) = std::env::current_exe() {
+                match snappy_shell::set_as_default_file_manager(&exe) {
+                    Ok(()) => ctrl.state.show_toast("SnappyExplorer set as default file manager (HKCU)"),
+                    Err(e) => ctrl.state.show_toast(e),
+                }
+            }
+        }
+        PaletteAction::Undo => ctrl.state.perform_undo(),
+        PaletteAction::Redo => ctrl.state.perform_redo(),
+        PaletteAction::ExtractHere => ctrl.state.extract_selected_archive(false),
+        PaletteAction::ExtractToFolder => ctrl.state.extract_selected_archive(true),
+        PaletteAction::CompressToZip => ctrl.state.compress_selected_to_zip(),
+        PaletteAction::CopyWslPath => execute_context_action(ctrl, hwnd, ContextAction::CopyWslPath),
+        PaletteAction::CopyPosixPath => execute_context_action(ctrl, hwnd, ContextAction::CopyPosixPath),
+        PaletteAction::CopyRelativePath => execute_context_action(ctrl, hwnd, ContextAction::CopyRelativePath),
+        PaletteAction::ConvertImagePng => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Png, None),
+        PaletteAction::ConvertImageWebp => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::WebP, None),
+        PaletteAction::ConvertImageJpeg => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Jpeg, None),
+        PaletteAction::ResizeImage1920 => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Png, Some(1920)),
+        PaletteAction::OpenFolderRules => ctrl.state.open_folder_rules_modal(),
+        PaletteAction::RunFolderRulesNow => {
+            let rep = snappy_tools::evaluate_rules(
+                &ctrl.state.rule_store,
+                &mut ctrl.state.tag_store,
+                false,
+            );
+            ctrl.state.show_toast(format!("Folder Rules organized {} file(s)", rep.executed));
+            ctrl.state.trigger_load_visible();
+        }
+        PaletteAction::RevealInExplorer => execute_context_action(ctrl, hwnd, ContextAction::RevealInExplorer),
         PaletteAction::RecursiveSearch => {
             ctrl.state.input_mode = InputMode::RecursiveSearch;
             ctrl.state.input_buf = ctrl.state.active().search_query.clone();
@@ -1428,6 +1535,7 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
         PaletteAction::SwitchActivePane => {
             if ctrl.state.config.dual_pane {
                 ctrl.state.active_pane = ctrl.state.opposite_pane_id();
+                ctrl.state.refresh_miller_columns();
                 ctrl.state.request_preview_for_focused();
             }
         }
@@ -1506,6 +1614,88 @@ fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: Conte
             }
         }
         ContextAction::TogglePreview => ctrl.state.toggle_preview(),
+        ContextAction::ExtractHere => ctrl.state.extract_selected_archive(false),
+        ContextAction::ExtractToFolder => ctrl.state.extract_selected_archive(true),
+        ContextAction::CompressToZip => ctrl.state.compress_selected_to_zip(),
+        ContextAction::ConvertImagePng => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Png, None),
+        ContextAction::ConvertImageWebp => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::WebP, None),
+        ContextAction::ConvertImageJpeg => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Jpeg, None),
+        ContextAction::ResizeImage1920 => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Png, Some(1920)),
+        ContextAction::CopyWslPath => {
+            let p = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .map(|e| e.path.clone())
+                .unwrap_or_else(|| ctrl.state.active().path.clone());
+            if let Some(wsl) = snappy_network::to_wsl_path(&p) {
+                match snappy_shell::copy_text_to_clipboard(hwnd, &wsl) {
+                    Ok(()) => ctrl.state.show_toast(format!("Copied {wsl}")),
+                    Err(e) => ctrl.state.show_toast(e),
+                }
+            } else {
+                ctrl.state.show_toast("Not a Windows/WSL convertible path.");
+            }
+        }
+        ContextAction::CopyPosixPath => {
+            let p = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .map(|e| e.path.clone())
+                .unwrap_or_else(|| ctrl.state.active().path.clone());
+            let posix = snappy_network::to_posix_path(&p);
+            match snappy_shell::copy_text_to_clipboard(hwnd, &posix) {
+                Ok(()) => ctrl.state.show_toast("POSIX path copied"),
+                Err(e) => ctrl.state.show_toast(e),
+            }
+        }
+        ContextAction::CopyRelativePath => {
+            let base = ctrl
+                .state
+                .git_status
+                .repo_root
+                .clone()
+                .unwrap_or_else(|| ctrl.state.active().path.clone());
+            let p = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .map(|e| e.path.clone())
+                .unwrap_or_else(|| ctrl.state.active().path.clone());
+            let rel = snappy_network::to_relative_posix_path(&base, &p)
+                .unwrap_or_else(|| snappy_network::to_posix_path(&p));
+            match snappy_shell::copy_text_to_clipboard(hwnd, &rel) {
+                Ok(()) => ctrl.state.show_toast(format!("Copied {rel}")),
+                Err(e) => ctrl.state.show_toast(e),
+            }
+        }
+        ContextAction::RevealInExplorer => {
+            let p = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .map(|e| e.path.clone())
+                .unwrap_or_else(|| ctrl.state.active().path.clone());
+            if let Err(e) = snappy_shell::reveal_in_explorer(&p) {
+                ctrl.state.show_toast(e);
+            }
+        }
+        ContextAction::ClassicShellMenu => {
+            let p = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .map(|e| e.path.clone())
+                .unwrap_or_else(|| ctrl.state.active().path.clone());
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+            }
+            if let Err(e) = snappy_shell::show_classic_shell_menu(hwnd, &p, pt.x, pt.y) {
+                ctrl.state.show_toast(e);
+            }
+        }
         ContextAction::Copy | ContextAction::Cut => {
             let paths: Vec<PathBuf> = ctrl
                 .state
@@ -1722,7 +1912,8 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
                     ctrl.state.start_recursive_search(value);
                 }
                 InputMode::Rename(from) => match snappy_shell::rename_item(&from, &value) {
-                    Ok(_) => {
+                    Ok(to) => {
+                        ctrl.state.push_undo(UndoOp::Rename { from, to });
                         ctrl.state.show_toast(format!("Renamed to {}", value.trim()));
                         ctrl.state.trigger_load_visible();
                     }
@@ -1731,7 +1922,8 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
                 InputMode::NewFolder => {
                     let dir = ctrl.state.active().path.clone();
                     match snappy_shell::create_folder(&dir, &value) {
-                        Ok(_) => {
+                        Ok(path) => {
+                            ctrl.state.push_undo(UndoOp::CreateFolder { path });
                             ctrl.state
                                 .show_toast(format!("Created folder {}", value.trim()));
                             ctrl.state.trigger_load_visible();
@@ -1742,7 +1934,8 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
                 InputMode::NewFile => {
                     let dir = ctrl.state.active().path.clone();
                     match snappy_shell::create_empty_file(&dir, &value) {
-                        Ok(_) => {
+                        Ok(path) => {
+                            ctrl.state.push_undo(UndoOp::CreateFile { path });
                             ctrl.state
                                 .show_toast(format!("Created file {}", value.trim()));
                             ctrl.state.trigger_load_visible();
@@ -1757,13 +1950,33 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         return false;
     }
 
-    // View mode shortcuts: Ctrl+1 Details, Ctrl+2 Grid
+    // View mode shortcuts: Ctrl+1 Details, Ctrl+2 Grid, Ctrl+3 Miller Columns
     if ctrl_down && vk == b'1' as u16 {
         ctrl.state.set_view_mode(ViewMode::Details);
         return true;
     }
     if ctrl_down && vk == b'2' as u16 {
         ctrl.state.set_view_mode(ViewMode::Grid);
+        return true;
+    }
+    if ctrl_down && vk == b'3' as u16 {
+        ctrl.state.set_view_mode(ViewMode::Columns);
+        return true;
+    }
+    if ctrl_down && vk == b'J' as u16 {
+        ctrl.state.show_transfer_queue = !ctrl.state.show_transfer_queue;
+        return true;
+    }
+    if ctrl_down && vk == b'Z' as u16 {
+        if shift_down {
+            ctrl.state.perform_redo();
+        } else {
+            ctrl.state.perform_undo();
+        }
+        return true;
+    }
+    if ctrl_down && vk == b'Y' as u16 {
+        ctrl.state.perform_redo();
         return true;
     }
 

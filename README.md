@@ -2,37 +2,47 @@
 
 An ultra-fast, ultra-low-resource, zero-clutter Windows 11 File Explorer alternative written in **Rust** with a native **Win32 + Direct2D / DirectWrite** GPU-accelerated interface.
 
-## Highlights (v0.1 – v0.6)
+## Highlights (v1.0.0)
 - **Tiny & Fast:** Single standalone executable, < 20 MB idle RAM, GPU-rendered virtualized file list, `FindFirstFileExW` (`FIND_FIRST_EX_LARGE_FETCH`) background directory scanner.
 - **100% Independent Built-In Preview Panel** (wide-expandable across most of the window): Zero reliance on Windows Preview Handlers, Microsoft Office, Adobe Acrobat, or Edge/WebView2:
   - **Continuous Scrollable Fit-to-Width PDF Viewer** (`hayro` pure-Rust SIMD rasterizer) with on-demand bounded page caching, zoom/pan (`Ctrl + Wheel`), and live page indicator.
   - **Native Image Viewer** (PNG, JPEG, WebP, GIF, BMP, ICO, TIFF) with Zoom & Pan rendered directly to GPU `ID2D1Bitmap`.
   - **Syntax-Highlighted Code & Markdown Viewer** (DirectWrite color spans + virtualized line-number gutter, 50+ languages).
   - **Office, Documents & Tables:** `.docx`/`.docm`, `.doc`, `.rtf`, `.xlsx`/`.xlsm`, `.pptx`/`.pptm`, `.odt`/`.ods`/`.odp`, `.csv`/`.tsv`, `.epub`.
-  - **Archives, Shortcuts, Media & Binaries:** `.zip`/`.jar`/`.apk`/`.msix`/`.nupkg`/`.whl`, `.lnk`, WAV/MP3/FLAC/MP4/MOV metadata, streaming UTF-8/UTF-16 text, and Windows PE + Hex inspector.
-- **v0.6 Built-In Pro Utilities Suite (`snappy-tools`):** All lazy-loaded via Command Palette (`Ctrl+K`) or right-click menu:
-  - **Advanced Batch Renamer (`Ctrl+R`):** Live before/after diff table, regex & case-insensitive replace, prefix/suffix, counter & metadata tokens (`{n}`, `{name}`, `{ext}`, `{parent}`), case transforms, conflict detection, 2-phase cyclic rename, and 1-click Undo.
-  - **Interactive GPU Disk Space Treemap (`Alt+D`):** Squarified visual treemap with hover percentages and click-to-drill-down navigation.
-  - **Duplicate File Finder (BLAKE3):** 3-stage pipeline (Size → 4 KB partial BLAKE3 → Full BLAKE3), Auto-Mark duplicates, and safe Recycle Bin cleanup.
-  - **Folder Compare & Sync:** Side-by-side Left vs Right diff with 1-click `Sync Left → Right`.
-  - **Checksum & Hash Suite:** Single-pass streaming CRC32, MD5, SHA-256, and BLAKE3 digests with copy buttons and live hash verification.
-  - **Virtual Color Labels:** Persistent Red / Orange / Yellow / Green / Blue / Purple tags rendered inline across Details and Grid views (`tags.toml`).
-- **v0.3 Search & Folder Analysis:**
-  - **Recursive Power Search (`Ctrl+Shift+F`):** Cancellable deep search with `ext:pdf,rs`, `size:>10mb`, `content:keyword`, `is:dir`/`is:file` filters and right-click `"Open Containing Folder"`.
-  - **Flat View / Branch View (`Ctrl+Shift+B`):** Flatten all nested files under a directory into one sortable list.
-  - **Inline Folder Sizes & WizTree-Style Size Bars (`Alt+S`):** Opt-in background recursive folder size calculation with proportional visual bars.
-- **Clean Power Features & Auto-Update:**
-  - **Grid Thumbnail View & Details View** (`Ctrl+2` / `Ctrl+1`) with bounded async GPU LRU thumbnail cache.
-  - **Native Drag & Drop** (internal & external `WM_DROPFILES`), **Dual-Pane Split (`F3`)**, **Command Palette (`Ctrl+K`)**, **Collapsible Left Sidebar (`Ctrl+B`)**, **Live Folder Auto-Refresh**, **Resizable/Reorderable Columns**, **Tabs & Session Restore**, and **1-Click Native WinHTTP Auto-Updater** backed by automated WiX v5 `.msi` GitHub Releases.
+  - **Archives, Shortcuts, Media & Binaries:** In-memory preview of files inside `.zip`/`.tar`/`.tar.gz`, `.lnk`, WAV/MP3/FLAC/MP4/MOV metadata, streaming UTF-8/UTF-16 text, and Windows PE + Hex inspector.
+- **Archive Virtual File System (`snappy-archive`):**
+  - Double-click `.zip`, `.tar`, `.tar.gz`, or `.tgz` to **browse directly inside archives** with full breadcrumbs and temp-free in-memory previewing.
+  - Right-click **Extract Here**, **Extract to Subfolder**, and **Compress to ZIP** with built-in zip-slip path-traversal protection.
+- **Pro Non-Blocking File Transfer Engine (`snappy-transfer`):**
+  - Async **Transfer Queue (`Ctrl+J`)** for Paste, Dual-Pane Copy/Move (`F6`/`Shift+F6`), and Drag & Drop.
+  - **Pause / Resume / Cancel**, dynamic **MB/s speed throttle** (Unlimited / 50 MB/s / 10 MB/s), interactive **Conflict Resolution** (`Replace`, `Skip`, `Keep Both`, `If Newer` + `All`), **Retry Failed**, and optional post-copy **BLAKE3 integrity verification**.
+- **WSL, Network Bookmarks, Developer Mode & Media Quick Actions (`snappy-network`, `snappy-tools`):**
+  - Instant zero-hang **WSL distro discovery** (HKCU Registry) and SMB/UNC network bookmarks.
+  - Opt-in **Developer Mode** (via `Ctrl+K`): live Git branch pill in the status bar, colored per-file status badges (`M`, `A`, `?`, `D`, `R`, `U`), and **Copy WSL / POSIX / Relative Path** actions.
+  - Offline **Media Quick Actions**: batch convert images (`PNG`, `WebP`, `JPEG`) and resize (max 1920px) without extra dependencies.
+- **Daily-Driver Polish:**
+  - **Miller Columns View (`Ctrl+3`)** cascading Parent → Current → Child Peek alongside **Details (`Ctrl+1`)** and **Grid Thumbnails (`Ctrl+2`)**.
+  - **Per-Folder View/Sort Memory** ("Folder Formats" persisted in `config.toml`).
+  - **Global Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)** for renames, batch renames, folder/file creation, and moves.
+  - **On-Demand Classic Windows Shell Menu (`More Windows Options ▸`)** & **Reveal in Windows Explorer** so 3rd-party extensions (7-Zip, Git, VS Code) are reachable without slowing normal right-clicks.
+  - **Automated Folder Rules ("Hazel for Windows")** with `rules.toml`, Downloads presets, Dry-Run Preview, and 1-click organize.
+  - **Optional Reversible Default File Manager (HKCU)** & **Opt-In NTFS USN Journal Fast Search Path** with seamless non-elevated fallback.
+- **Built-In Pro Utilities Suite (`snappy-tools`):**
+  - **Advanced Batch Renamer (`Ctrl+R`)**, **GPU Disk Space Treemap (`Alt+D`)**, **3-Stage BLAKE3 Duplicate Finder**, **Folder Compare & Sync**, **Single-Pass Checksums (CRC32/MD5/SHA-256/BLAKE3)**, and **Persistent Color Labels (`tags.toml`)**.
+- **Search, Navigation & Auto-Update:**
+  - **Recursive Power Search (`Ctrl+Shift+F`)**, **Flat View (`Ctrl+Shift+B`)**, **Inline Folder Sizes (`Alt+S`)**, **Dual-Pane Split (`F3`)**, **Command Palette (`Ctrl+K`)**, **Collapsible Sidebar (`Ctrl+B`)**, **Tabs & Session Restore**, **WiX v5 `.msi` Installer**, **WinGet Manifests**, and **1-Click Native WinHTTP Auto-Updater**.
 
-## Modular Crate Architecture
-- `crates/snappy-core` — Core models, `VfsProvider` trait, natural sorting, formatting, themes, and config persistence.
+## Modular Crate Architecture (11 Crates)
+- `crates/snappy-core` — Core models, `VfsProvider` trait, natural sorting, formatting, themes, and config/folder-format persistence.
+- `crates/snappy-archive` — Pure-Rust Virtual File System for `.zip`, `.tar`, `.tar.gz`/`.tgz` browsing, extraction (zip-slip safe), and compression.
+- `crates/snappy-transfer` — Async file transfer queue with pause/resume, throttling, conflict resolution, and BLAKE3 verification.
+- `crates/snappy-network` — Instant HKCU WSL distro discovery, SMB/UNC bookmarks, and WSL/POSIX/relative path converters.
 - `crates/snappy-fs` — Fast Win32 directory scanner, drive/known-folder discovery, per-tab background worker, and live folder watcher.
-- `crates/snappy-index` — Power search query parser, cancellable recursive search & Flat View engine, and streaming inline folder-size calculator.
-- `crates/snappy-shell` — Windows Clipboard (`CF_HDROP`), file operations, Recycle Bin, Properties, Terminal launcher, RAM telemetry, and native WinHTTP auto-updater.
-- `crates/snappy-preview` — Independent multi-format preview engine (pure-Rust visual PDF, images, Office XML/RTF/CSV/EPUB/Media, syntax highlighting, thumbnails).
-- `crates/snappy-tools` — Built-in pro utilities suite (Batch Renamer, BLAKE3 Duplicate Finder, Disk Space Treemap, Folder Compare & Sync, Checksum/Hash Suite, persistent Color Labels).
-- `crates/snappy-ui` — Native Win32 + Direct2D/DirectWrite renderer, Dual-Pane & Grid layouts, Command Palette, Pro Tool modals, and input controller.
+- `crates/snappy-index` — Power search query parser, cancellable recursive search & Flat View, streaming inline folder sizes, and opt-in NTFS USN fast path.
+- `crates/snappy-shell` — Windows Clipboard (`CF_HDROP`), classic `IContextMenu`, HKCU default file manager handler, Recycle Bin, Terminal, RAM telemetry, and native WinHTTP auto-updater.
+- `crates/snappy-preview` — Independent multi-format preview engine (pure-Rust visual PDF, images, in-archive previews, Office XML/RTF/CSV/EPUB/Media, syntax highlighting, thumbnails).
+- `crates/snappy-tools` — Built-in pro utilities (Batch Renamer, BLAKE3 Duplicates, Disk Treemap, Folder Sync, Hashes, Color Labels, Git badges, Media converter, Folder Rules).
+- `crates/snappy-ui` — Native Win32 + Direct2D/DirectWrite renderer, Details/Grid/Miller views, Dual-Pane, Transfer Queue overlay, Command Palette, and Pro Tool modals.
 - `crates/snappy-app` — Thin executable entry point (`snappy-explorer.exe`) with dynamic icon/manifest/version resource embedding.
 
 ## Build & Run
@@ -41,3 +51,10 @@ cargo test --workspace
 cargo build --release
 .\target\release\snappy-explorer.exe
 ```
+
+## Release Packaging
+```powershell
+.\scripts\build-release.ps1
+```
+Produces `dist\SnappyExplorer-1.0.0-x64.msi`, `dist\SnappyExplorer-1.0.0-x64-portable.zip`, and `dist\SHA256SUMS.txt`.
+WinGet manifests live under `packaging\winget\`.

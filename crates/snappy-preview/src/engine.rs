@@ -72,6 +72,12 @@ pub fn generate_preview_with_cache(
     pdf_cache: &mut Option<PdfSessionCache>,
 ) -> PreviewData {
     let started = Instant::now();
+
+    if snappy_archive::parse_virtual_path(path).is_some() {
+        *pdf_cache = None;
+        return preview_virtual_archive_entry(path, started);
+    }
+
     let title = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -273,6 +279,141 @@ fn preview_folder(path: &Path, title: String, started: Instant) -> PreviewData {
     }
 }
 
+fn preview_virtual_archive_entry(path: &Path, started: Instant) -> PreviewData {
+    let (_archive, inner) = snappy_archive::parse_virtual_path(path).unwrap_or_default();
+    let title = inner
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| path.display().to_string());
+
+    if inner.is_empty() {
+        return PreviewData {
+            meta: PreviewMeta {
+                path: path.to_path_buf(),
+                title,
+                badge: "Archive Root".to_string(),
+                size_str: String::new(),
+                parse_ms: started.elapsed().as_secs_f64() * 1000.0,
+            },
+            content: PreviewContent::Text {
+                body: "Virtual archive root.\nDouble-click folders to browse, or right-click to extract.".to_string(),
+                monospace: false,
+            },
+        };
+    }
+
+    const MAX_ARCHIVE_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
+    let (_fname, bytes) = match snappy_archive::read_archive_entry_bytes(path, MAX_ARCHIVE_PREVIEW_BYTES) {
+        Ok(res) => res,
+        Err(e) => {
+            return PreviewData {
+                meta: PreviewMeta {
+                    path: path.to_path_buf(),
+                    title,
+                    badge: "Archive Entry".to_string(),
+                    size_str: String::new(),
+                    parse_ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+                content: PreviewContent::Text {
+                    body: e,
+                    monospace: false,
+                },
+            };
+        }
+    };
+
+    let size = bytes.len() as u64;
+    let size_str = format_bytes(size);
+    let ext = Path::new(&title)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind = FileKind::from_extension(&ext);
+
+    let (badge, content) = if matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "tif" | "tiff"
+    ) {
+        match image::load_from_memory(&bytes) {
+            Ok(img) => {
+                let (b, c) = convert_dynamic_image(img, "Image (In-Archive)");
+                (b, c)
+            }
+            Err(e) => (
+                "Image Decode Error".to_string(),
+                PreviewContent::Error(format!("Unable to decode image from archive: {e}")),
+            ),
+        }
+    } else if kind == FileKind::Code
+        || matches!(ext.as_str(), "md" | "markdown" | "svg" | "reg" | "conf" | "jsonl")
+    {
+        let probe = &bytes[..bytes.len().min(4096)];
+        if probe.contains(&0) {
+            classify_bytes_text_or_hex(&bytes, size, false)
+        } else {
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT_BYTES)]);
+            let lang = language_label(&ext).to_string();
+            let lines = highlight_source(&text, &ext);
+            (
+                format!("{lang} (In-Archive)  •  {} lines", lines.len()),
+                PreviewContent::Code {
+                    lines,
+                    language: lang,
+                },
+            )
+        }
+    } else {
+        classify_bytes_text_or_hex(&bytes, size, kind == FileKind::Text)
+    };
+
+    PreviewData {
+        meta: PreviewMeta {
+            path: path.to_path_buf(),
+            title,
+            badge,
+            size_str,
+            parse_ms: started.elapsed().as_secs_f64() * 1000.0,
+        },
+        content,
+    }
+}
+
+fn convert_dynamic_image(img: image::DynamicImage, label: &str) -> (String, PreviewContent) {
+    let orig_w = img.width();
+    let orig_h = img.height();
+    let resized = if orig_w > MAX_IMAGE_DIM || orig_h > MAX_IMAGE_DIM {
+        img.thumbnail(MAX_IMAGE_DIM, MAX_IMAGE_DIM)
+    } else {
+        img
+    };
+    let rgba_img = resized.to_rgba8();
+    let (w, h) = rgba_img.dimensions();
+    let mut bgra = rgba_img.into_raw();
+    for px in bgra.chunks_exact_mut(4) {
+        let r = px[0] as u16;
+        let g = px[1] as u16;
+        let b = px[2] as u16;
+        let a = px[3] as u16;
+        px[0] = ((b * a) / 255) as u8;
+        px[1] = ((g * a) / 255) as u8;
+        px[2] = ((r * a) / 255) as u8;
+    }
+
+    let badge = format!("{label}  •  {orig_w} × {orig_h}");
+    (
+        badge,
+        PreviewContent::Image {
+            rgba: bgra,
+            width: w,
+            height: h,
+            orig_width: orig_w,
+            orig_height: orig_h,
+        },
+    )
+}
+
 fn decode_image(path: &Path, size: u64) -> (String, PreviewContent) {
     if size > MAX_IMAGE_BYTES {
         return (
@@ -285,39 +426,7 @@ fn decode_image(path: &Path, size: u64) -> (String, PreviewContent) {
     }
 
     match image::open(path) {
-        Ok(img) => {
-            let orig_w = img.width();
-            let orig_h = img.height();
-            let resized = if orig_w > MAX_IMAGE_DIM || orig_h > MAX_IMAGE_DIM {
-                img.thumbnail(MAX_IMAGE_DIM, MAX_IMAGE_DIM)
-            } else {
-                img
-            };
-            let rgba_img = resized.to_rgba8();
-            let (w, h) = rgba_img.dimensions();
-            let mut bgra = rgba_img.into_raw();
-            for px in bgra.chunks_exact_mut(4) {
-                let r = px[0] as u16;
-                let g = px[1] as u16;
-                let b = px[2] as u16;
-                let a = px[3] as u16;
-                px[0] = ((b * a) / 255) as u8;
-                px[1] = ((g * a) / 255) as u8;
-                px[2] = ((r * a) / 255) as u8;
-            }
-
-            let badge = format!("Image (Native Decoder)  •  {orig_w} × {orig_h}");
-            (
-                badge,
-                PreviewContent::Image {
-                    rgba: bgra,
-                    width: w,
-                    height: h,
-                    orig_width: orig_w,
-                    orig_height: orig_h,
-                },
-            )
-        }
+        Ok(img) => convert_dynamic_image(img, "Image (Native Decoder)"),
         Err(e) => (
             "Image Decode Error".to_string(),
             PreviewContent::Error(format!("Unable to decode image: {e}")),
@@ -380,7 +489,11 @@ fn read_text_or_hex(path: &Path, total_size: u64, expect_text: bool) -> (String,
         }
     };
     buf.truncate(n);
+    classify_bytes_text_or_hex(&buf, total_size, expect_text)
+}
 
+fn classify_bytes_text_or_hex(buf: &[u8], total_size: u64, expect_text: bool) -> (String, PreviewContent) {
+    let n = buf.len();
     if n == 0 {
         return (
             "Empty File".to_string(),

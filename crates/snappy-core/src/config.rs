@@ -1,7 +1,21 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::model::{SortColumn, ViewMode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderFormat {
+    pub view_mode: ViewMode,
+    pub sort_column: SortColumn,
+    pub sort_ascending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkBookmark {
+    pub name: String,
+    pub path: String,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ColumnConfig {
@@ -75,6 +89,14 @@ pub struct AppConfig {
     pub secondary_path: Option<PathBuf>,
     #[serde(default)]
     pub view_mode: ViewMode,
+    #[serde(default)]
+    pub dev_mode: bool,
+    #[serde(default)]
+    pub verify_transfers_blake3: bool,
+    #[serde(default)]
+    pub folder_formats: HashMap<String, FolderFormat>,
+    #[serde(default)]
+    pub network_bookmarks: Vec<NetworkBookmark>,
 }
 
 impl Default for AppConfig {
@@ -99,6 +121,10 @@ impl Default for AppConfig {
             dual_split_ratio: 0.5,
             secondary_path: None,
             view_mode: ViewMode::Details,
+            dev_mode: false,
+            verify_transfers_blake3: false,
+            folder_formats: HashMap::new(),
+            network_bookmarks: Vec::new(),
         }
     }
 }
@@ -140,5 +166,27 @@ impl AppConfig {
         if let Ok(text) = toml::to_string_pretty(self) {
             let _ = std::fs::write(path, text);
         }
+    }
+
+    pub fn set_folder_format(&mut self, dir: &std::path::Path, format: FolderFormat) {
+        let key = dir.to_string_lossy().to_ascii_lowercase();
+        if self.folder_formats.len() >= 500 && !self.folder_formats.contains_key(&key) {
+            if let Some(first_key) = self.folder_formats.keys().next().cloned() {
+                self.folder_formats.remove(&first_key);
+            }
+        }
+        self.folder_formats.insert(key, format);
+        self.save();
+    }
+
+    pub fn get_folder_format(&self, dir: &std::path::Path) -> Option<FolderFormat> {
+        let key = dir.to_string_lossy().to_ascii_lowercase();
+        self.folder_formats.get(&key).copied()
+    }
+
+    pub fn clear_folder_format(&mut self, dir: &std::path::Path) {
+        let key = dir.to_string_lossy().to_ascii_lowercase();
+        self.folder_formats.remove(&key);
+        self.save();
     }
 }

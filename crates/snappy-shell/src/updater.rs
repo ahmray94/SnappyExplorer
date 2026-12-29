@@ -160,7 +160,11 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<bool, String> {
         return Ok(false);
     }
 
-    let msi_url = info.msi_url.as_ref().unwrap();
+    let Some(msi_url) = info.msi_url.as_ref() else {
+        let url_path = PathBuf::from(&info.release_url);
+        open_item(&url_path)?;
+        return Ok(false);
+    };
     let (host, path) = split_https_url(msi_url)
         .ok_or_else(|| format!("Unsupported download URL: {msi_url}"))?;
 

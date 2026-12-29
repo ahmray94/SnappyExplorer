@@ -50,7 +50,9 @@ impl PdfSessionCache {
                 pdf,
             });
         }
-        Ok(&slot.as_ref().unwrap().pdf)
+        slot.as_ref()
+            .map(|c| &c.pdf)
+            .ok_or_else(|| "PDF cache initialization failed.".to_string())
     }
 }
 

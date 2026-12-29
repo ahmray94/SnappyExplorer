@@ -223,6 +223,116 @@ pub fn create_empty_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// Opens Windows Explorer with `path` selected in its parent folder.
+pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    let verb = to_wide_null(OsStr::new("open"));
+    let exe = to_wide_null(OsStr::new("explorer.exe"));
+    let arg_str = format!("/select,\"{}\"", path.display());
+    let args = to_wide_null(OsStr::new(&arg_str));
+    let res = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(exe.as_ptr()),
+            PCWSTR(args.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        Err("Failed to open Windows Explorer.".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// Displays the native classic Windows `IContextMenu` popup on demand for 3rd-party shell
+/// extensions (7-Zip, Git, VS Code, etc.) without slowing down SnappyExplorer's primary right-click.
+/// Falls back cleanly to `reveal_in_explorer` if any COM interface fails.
+pub fn show_classic_shell_menu(
+    hwnd: HWND,
+    path: &Path,
+    screen_x: i32,
+    screen_y: i32,
+) -> Result<(), String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{
+        IContextMenu, IShellFolder, SHBindToParent, SHParseDisplayName, CMF_NORMAL,
+        CMINVOKECOMMANDINFO,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreatePopupMenu, DestroyMenu, TrackPopupMenuEx, TPM_LEFTALIGN, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TPM_TOPALIGN,
+    };
+
+    const ID_CMD_FIRST: u32 = 1;
+    const ID_CMD_LAST: u32 = 0x7FFF;
+
+    let path_w = to_wide_null(path.as_os_str());
+    let mut pidl_abs: *mut ITEMIDLIST = std::ptr::null_mut();
+    let parse_ok = unsafe { SHParseDisplayName(PCWSTR(path_w.as_ptr()), None, &mut pidl_abs, 0, None) };
+    if parse_ok.is_err() || pidl_abs.is_null() {
+        return reveal_in_explorer(path);
+    }
+
+    let mut pidl_child: *mut ITEMIDLIST = std::ptr::null_mut();
+    let folder_res: windows::core::Result<IShellFolder> =
+        unsafe { SHBindToParent(pidl_abs, Some(&mut pidl_child)) };
+    let Ok(folder) = folder_res else {
+        unsafe { CoTaskMemFree(Some(pidl_abs.cast())) };
+        return reveal_in_explorer(path);
+    };
+    if pidl_child.is_null() {
+        unsafe { CoTaskMemFree(Some(pidl_abs.cast())) };
+        return reveal_in_explorer(path);
+    }
+
+    let child_arr = [pidl_child as *const ITEMIDLIST];
+    let ctx_res: windows::core::Result<IContextMenu> =
+        unsafe { folder.GetUIObjectOf(hwnd, &child_arr, None) };
+    let Ok(ctx) = ctx_res else {
+        unsafe { CoTaskMemFree(Some(pidl_abs.cast())) };
+        return reveal_in_explorer(path);
+    };
+
+    let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
+        unsafe { CoTaskMemFree(Some(pidl_abs.cast())) };
+        return reveal_in_explorer(path);
+    };
+
+    let q_res = unsafe { ctx.QueryContextMenu(hmenu, 0, ID_CMD_FIRST, ID_CMD_LAST, CMF_NORMAL) };
+    if q_res.is_ok() {
+        let cmd = unsafe {
+            TrackPopupMenuEx(
+                hmenu,
+                (TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON).0,
+                screen_x,
+                screen_y,
+                hwnd,
+                None,
+            )
+        };
+        if cmd.0 > 0 && (cmd.0 as u32) >= ID_CMD_FIRST {
+            let offset = (cmd.0 as u32 - ID_CMD_FIRST) as usize;
+            let invoke = CMINVOKECOMMANDINFO {
+                cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
+                hwnd,
+                lpVerb: windows::core::PCSTR(offset as *const u8),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            let _ = unsafe { ctx.InvokeCommand(&invoke) };
+        }
+    }
+
+    unsafe {
+        let _ = DestroyMenu(hmenu);
+        CoTaskMemFree(Some(pidl_abs.cast()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

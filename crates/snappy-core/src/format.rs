@@ -33,8 +33,29 @@ pub fn format_count(n: usize) -> String {
     out
 }
 
-/// Splits a Windows path into clickable breadcrumb segments `(display_label, full_path)`.
+/// Splits a Windows path (or virtual archive path `C:\a.zip::sub/dir`) into clickable
+/// breadcrumb segments `(display_label, full_path)`.
 pub fn split_breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
+    let raw = path.to_string_lossy();
+    if let Some(sep_idx) = raw.find("::") {
+        let archive_part = &raw[..sep_idx];
+        let inner_part = raw[sep_idx + 2..].replace('\\', "/");
+        let mut result = split_breadcrumbs(Path::new(archive_part));
+        if let Some((last_label, _last_path)) = result.last_mut() {
+            last_label.push_str("  [archive]");
+            *_last_path = PathBuf::from(format!("{archive_part}::"));
+        }
+        let mut acc = String::new();
+        for seg in inner_part.split('/').filter(|s| !s.is_empty()) {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(seg);
+            result.push((seg.to_string(), PathBuf::from(format!("{archive_part}::{acc}"))));
+        }
+        return result;
+    }
+
     let mut result = Vec::new();
     let mut current = PathBuf::new();
 
@@ -91,5 +112,16 @@ mod tests {
         assert_eq!(crumbs[0].1, PathBuf::from(r"C:\"));
         assert_eq!(crumbs[3].0, "Downloads");
         assert_eq!(crumbs[3].1, PathBuf::from(r"C:\Users\Demo\Downloads"));
+    }
+
+    #[test]
+    fn splits_archive_virtual_breadcrumbs() {
+        let crumbs = split_breadcrumbs(Path::new(r"C:\Docs\pack.zip::src/ui"));
+        assert_eq!(crumbs.len(), 5);
+        assert!(crumbs[2].0.contains("pack.zip"));
+        assert_eq!(crumbs[2].1, PathBuf::from(r"C:\Docs\pack.zip::"));
+        assert_eq!(crumbs[3].0, "src");
+        assert_eq!(crumbs[4].0, "ui");
+        assert_eq!(crumbs[4].1, PathBuf::from(r"C:\Docs\pack.zip::src/ui"));
     }
 }

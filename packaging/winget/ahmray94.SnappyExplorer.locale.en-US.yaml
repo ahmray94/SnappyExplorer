@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: ahmray94.SnappyExplorer
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: ahmray94
+PublisherUrl: https://github.com/ahmray94
+PublisherSupportUrl: https://github.com/ahmray94/SnappyExplorer/issues
+Author: ahmray94
+PackageName: SnappyExplorer
+PackageUrl: https://github.com/ahmray94/SnappyExplorer
+License: MIT
+LicenseUrl: https://github.com/ahmray94/SnappyExplorer/blob/main/LICENSE
+ShortDescription: Ultra-fast, low-memory, zero-clutter Windows 11 File Explorer alternative built in Rust with Direct2D.
+Description: SnappyExplorer is a native Win32 + Direct2D/DirectWrite File Explorer alternative with an independent pure-Rust preview panel (PDF, DOCX, XLSX, PPTX, images, syntax-highlighted code, archives), Virtual Archive browsing, async File Transfer Queue with BLAKE3 verification, WSL/Git developer mode, Miller Columns, Automated Folder Rules, and built-in pro utilities.
+Moniker: snappyexplorer
+Tags:
+  - file-explorer
+  - file-manager
+  - rust
+  - direct2d
+  - windows-11
+  - dual-pane
+  - pdf-viewer
+ReleaseNotesUrl: https://github.com/ahmray94/SnappyExplorer/releases/tag/v1.0.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

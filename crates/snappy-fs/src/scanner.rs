@@ -79,7 +79,12 @@ fn wide_name(buf: &[u16]) -> String {
 
 /// Ultra-fast Win32 directory listing using `FindFirstFileExW` with `FindExInfoBasic`
 /// (skips 8.3 short-name retrieval) and `FIND_FIRST_EX_LARGE_FETCH`.
+/// Transparently dispatches virtual archive paths (`*.zip::sub/dir`) to `snappy_archive::ArchiveVfs`.
 pub fn list_directory(dir: &Path, show_hidden: bool) -> Result<Vec<FileEntry>, String> {
+    if snappy_archive::parse_virtual_path(dir).is_some() {
+        return snappy_archive::ArchiveVfs.list_dir(dir, show_hidden);
+    }
+
     let pattern = to_wide_pattern(dir);
     let mut data = WIN32_FIND_DATAW::default();
 

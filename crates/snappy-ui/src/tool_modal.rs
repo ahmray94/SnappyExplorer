@@ -116,6 +116,15 @@ fn diff_geom(m: RectF) -> (RectF, RectF) {
     (sync_btn, list)
 }
 
+fn rules_geom(m: RectF) -> (RectF, RectF, RectF, RectF) {
+    let y = m.y + 54.0;
+    let run_btn = RectF::new(m.right() - 134.0, y, 118.0, 26.0);
+    let dry_btn = RectF::new(run_btn.x - 122.0, y, 114.0, 26.0);
+    let preset_btn = RectF::new(dry_btn.x - 156.0, y, 148.0, 26.0);
+    let list = RectF::new(m.x + 16.0, y + 36.0, m.w - 32.0, (m.bottom() - y - 50.0).max(80.0));
+    (preset_btn, dry_btn, run_btn, list)
+}
+
 pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
     if matches!(state.tool_modal, ToolModal::None) {
         return;
@@ -149,6 +158,9 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             format!("Disk Space Treemap  •  {}", root.display())
         }
         ToolModal::FolderDiff { .. } => "Folder Compare & Sync".to_string(),
+        ToolModal::FolderRules { .. } => {
+            format!("Automated Folder Rules  •  {} rule(s)", state.rule_store.rules.len())
+        }
     };
 
     d2d.draw_text(
@@ -485,6 +497,111 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                 }
             }
         }
+        ToolModal::FolderRules { report, scroll_y } => {
+            let (preset_btn, dry_btn, run_btn, list) = rules_geom(m);
+            let rule_count = state.rule_store.rules.len();
+            let summary = if let Some(rep) = report {
+                if rep.dry_run {
+                    format!("{rule_count} rule(s)  •  {} file(s) would match", rep.matches.len())
+                } else {
+                    format!(
+                        "{rule_count} rule(s)  •  Organized {} file(s)  ({} err)",
+                        rep.executed,
+                        rep.errors.len()
+                    )
+                }
+            } else {
+                format!("{rule_count} rule(s) loaded from rules.toml")
+            };
+            d2d.draw_text(
+                &summary,
+                RectF::new(m.x + 16.0, m.y + 54.0, (m.w - 430.0).max(100.0), 26.0),
+                &d2d.font_small,
+                pal.text_secondary,
+            );
+            draw_tool_pill(d2d, state, preset_btn, "+ Downloads Presets", false, true);
+            draw_tool_pill(d2d, state, dry_btn, "Preview (Dry Run)", false, rule_count > 0);
+            draw_tool_pill(d2d, state, run_btn, "Run Rules Now", rule_count > 0, rule_count > 0);
+
+            d2d.fill_rounded(list, 6.0, pal.surface_bg);
+            d2d.stroke_rounded(list, 6.0, 1.0, pal.border_subtle);
+
+            if state.rule_store.rules.is_empty() {
+                d2d.draw_text(
+                    "No rules yet. Click '+ Downloads Presets' to add smart rules for Images, Docs, Archives & Installers, or edit rules.toml.",
+                    list.inset(16.0, 16.0),
+                    &d2d.font_doc_wrap,
+                    pal.text_muted,
+                );
+                return;
+            }
+
+            if let Some(rt) = &d2d.target {
+                let clip = to_d2d_rect(list);
+                unsafe {
+                    rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                }
+                let mut y = list.y + 8.0 - *scroll_y;
+                let row_h = 26.0f32;
+                for rule in &state.rule_store.rules {
+                    if y + row_h >= list.y && y <= list.bottom() {
+                        let exts = if rule.extensions.is_empty() {
+                            "*".to_string()
+                        } else {
+                            rule.extensions.join(",")
+                        };
+                        let act = match &rule.action {
+                            snappy_tools::RuleAction::MoveTo(d) => format!("→ {}", d.display()),
+                            snappy_tools::RuleAction::ApplyTag(c) => format!("Tag {}", c.label()),
+                        };
+                        let line = format!(
+                            "[{}] {}   [{}]   {act}",
+                            if rule.enabled { "ON" } else { "OFF" },
+                            rule.name,
+                            exts
+                        );
+                        d2d.draw_text(
+                            &line,
+                            RectF::new(list.x + 12.0, y, list.w - 24.0, row_h),
+                            &d2d.font_small,
+                            pal.text_primary,
+                        );
+                    }
+                    y += row_h;
+                }
+                if let Some(rep) = report {
+                    if !rep.matches.is_empty() {
+                        y += 10.0;
+                        d2d.draw_text(
+                            if rep.dry_run { "Preview Matches:" } else { "Processed:" },
+                            RectF::new(list.x + 12.0, y, list.w - 24.0, 22.0),
+                            &d2d.font_small,
+                            pal.accent,
+                        );
+                        y += 22.0;
+                        for rm in rep.matches.iter().take(100) {
+                            if y + 22.0 >= list.y && y <= list.bottom() {
+                                let fname = rm
+                                    .file
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                d2d.draw_text(
+                                    &format!("• {fname}   ({})", rm.action_summary),
+                                    RectF::new(list.x + 18.0, y, list.w - 30.0, 22.0),
+                                    &d2d.font_small,
+                                    pal.text_secondary,
+                                );
+                            }
+                            y += 22.0;
+                        }
+                    }
+                }
+                unsafe {
+                    rt.PopAxisAlignedClip();
+                }
+            }
+        }
     }
 }
 
@@ -616,8 +733,10 @@ pub fn handle_modal_click(state: &mut AppState, hwnd: HWND, layout: &UiLayout, x
                 match apply_batch_rename(previews) {
                     Ok(log) => {
                         let count = log.len();
+                        let global_log = log.clone();
                         *last_undo = log;
-                        state.show_toast(format!("Renamed {count} item(s) — Undo available"));
+                        state.push_undo(crate::state::UndoOp::BatchRename { pairs: global_log });
+                        state.show_toast(format!("Renamed {count} item(s) — Ctrl+Z to Undo"));
                         state.trigger_load_visible();
                     }
                     Err(e) => state.show_toast(e),
@@ -750,6 +869,47 @@ pub fn handle_modal_click(state: &mut AppState, hwnd: HWND, layout: &UiLayout, x
                         Err(e) => state.show_toast(e),
                     }
                 }
+            }
+        }
+        ToolModal::FolderRules { report, .. } => {
+            let (preset_btn, dry_btn, run_btn, _) = rules_geom(m);
+            if preset_btn.contains(x, y) {
+                let dl = state
+                    .places
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case("Downloads"))
+                    .map(|p| p.path.clone())
+                    .unwrap_or_else(|| state.tabs[state.active_tab].path.clone());
+                state.rule_store.add_downloads_presets(&dl);
+                state.rule_store.save();
+                *report = Some(snappy_tools::evaluate_rules(
+                    &state.rule_store,
+                    &mut state.tag_store,
+                    true,
+                ));
+                state.toast = Some((
+                    "Added Downloads auto-organize presets".to_string(),
+                    std::time::Instant::now(),
+                ));
+            } else if dry_btn.contains(x, y) {
+                *report = Some(snappy_tools::evaluate_rules(
+                    &state.rule_store,
+                    &mut state.tag_store,
+                    true,
+                ));
+            } else if run_btn.contains(x, y) {
+                let rep = snappy_tools::evaluate_rules(
+                    &state.rule_store,
+                    &mut state.tag_store,
+                    false,
+                );
+                let count = rep.executed;
+                *report = Some(rep);
+                state.toast = Some((
+                    format!("Organized {count} file(s) with Folder Rules"),
+                    std::time::Instant::now(),
+                ));
+                state.trigger_load_visible();
             }
         }
     }

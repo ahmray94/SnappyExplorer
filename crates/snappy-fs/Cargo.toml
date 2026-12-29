@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 snappy-core.workspace = true
+snappy-archive.workspace = true
 windows.workspace = true

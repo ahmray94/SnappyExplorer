@@ -4,6 +4,7 @@ pub mod palette;
 pub mod render;
 pub mod state;
 pub mod tool_modal;
+pub mod transfer_ui;
 pub mod window;
 
 use std::path::PathBuf;

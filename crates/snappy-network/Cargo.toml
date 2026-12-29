@@ -1,0 +1,9 @@
+[package]
+name = "snappy-network"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+snappy-core.workspace = true
+serde.workspace = true
+windows.workspace = true

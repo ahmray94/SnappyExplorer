@@ -11,6 +11,7 @@ sha2.workspace = true
 md-5.workspace = true
 crc32fast.workspace = true
 regex.workspace = true
+image.workspace = true
 serde.workspace = true
 toml.workspace = true
 windows.workspace = true

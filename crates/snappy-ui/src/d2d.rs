@@ -275,7 +275,9 @@ impl D2dContext {
                         .map_err(|e| format!("CreateSolidColorBrush(syn) failed: {e}"))?,
                 );
             }
-            let syn_arr: [ID2D1SolidColorBrush; 6] = sbs.try_into().ok().unwrap();
+            let syn_arr: [ID2D1SolidColorBrush; 6] = sbs
+                .try_into()
+                .map_err(|_| "Failed to initialize syntax brush palette.".to_string())?;
 
             self.target = Some(rt);
             self.brush = Some(brush);

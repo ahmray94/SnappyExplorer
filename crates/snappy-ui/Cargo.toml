@@ -5,6 +5,9 @@ edition.workspace = true
 
 [dependencies]
 snappy-core.workspace = true
+snappy-archive.workspace = true
+snappy-transfer.workspace = true
+snappy-network.workspace = true
 snappy-fs.workspace = true
 snappy-index.workspace = true
 snappy-shell.workspace = true

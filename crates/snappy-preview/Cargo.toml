@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 snappy-core.workspace = true
+snappy-archive.workspace = true
 image.workspace = true
 zip.workspace = true
 hayro.workspace = true

@@ -163,7 +163,7 @@ impl PaneLayout {
             return None;
         }
         match mode {
-            ViewMode::Details => {
+            ViewMode::Details | ViewMode::Columns => {
                 let row = ((y - self.viewport.y + scroll_y) / ROW_H).floor() as isize;
                 if row >= 0 && (row as usize) < count {
                     Some(row as usize)
@@ -195,7 +195,7 @@ impl PaneLayout {
 
     pub fn content_height(&self, mode: ViewMode, count: usize) -> f32 {
         match mode {
-            ViewMode::Details => count as f32 * ROW_H,
+            ViewMode::Details | ViewMode::Columns => count as f32 * ROW_H,
             ViewMode::Grid => {
                 if count == 0 {
                     0.0
@@ -206,6 +206,21 @@ impl PaneLayout {
                 }
             }
         }
+    }
+    /// Splits a pane viewport into 3 Miller columns: `(parent_col, current_col, child_col)`.
+    pub fn miller_columns(&self) -> (RectF, RectF, RectF) {
+        let w = self.area.w;
+        let col1_w = (w * 0.25).clamp(110.0, 260.0);
+        let col3_w = (w * 0.28).clamp(120.0, 320.0);
+        let col2_w = (w - col1_w - col3_w).max(120.0);
+        let y = self.viewport.y;
+        let h = self.viewport.h;
+        let col3_x = self.area.x + col1_w + col2_w;
+        (
+            RectF::new(self.area.x, y, col1_w, h),
+            RectF::new(self.area.x + col1_w, y, col2_w, h),
+            RectF::new(col3_x, y, (self.area.right() - col3_x).max(0.0), h),
+        )
     }
 }
 

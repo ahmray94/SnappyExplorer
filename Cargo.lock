@@ -905,14 +905,23 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "snappy-app"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "snappy-ui",
 ]
 
 [[package]]
+name = "snappy-archive"
+version = "1.0.0"
+dependencies = [
+ "flate2",
+ "snappy-core",
+ "zip",
+]
+
+[[package]]
 name = "snappy-core"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "toml",
@@ -920,15 +929,16 @@ dependencies = [
 
 [[package]]
 name = "snappy-fs"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
+ "snappy-archive",
  "snappy-core",
  "windows",
 ]
 
 [[package]]
 name = "snappy-index"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "snappy-core",
  "snappy-fs",
@@ -936,28 +946,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "snappy-network"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "snappy-core",
+ "windows",
+]
+
+[[package]]
 name = "snappy-preview"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "hayro",
  "image",
+ "snappy-archive",
  "snappy-core",
  "zip",
 ]
 
 [[package]]
 name = "snappy-shell"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "snappy-tools"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "crc32fast",
+ "image",
  "md-5",
  "regex",
  "serde",
@@ -969,15 +990,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "snappy-ui"
-version = "0.6.0"
+name = "snappy-transfer"
+version = "1.0.0"
 dependencies = [
+ "blake3",
+]
+
+[[package]]
+name = "snappy-ui"
+version = "1.0.0"
+dependencies = [
+ "snappy-archive",
  "snappy-core",
  "snappy-fs",
  "snappy-index",
+ "snappy-network",
  "snappy-preview",
  "snappy-shell",
  "snappy-tools",
+ "snappy-transfer",
  "windows",
 ]
 

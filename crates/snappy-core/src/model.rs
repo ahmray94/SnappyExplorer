@@ -137,6 +137,7 @@ pub enum ViewMode {
     #[default]
     Details,
     Grid,
+    Columns,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

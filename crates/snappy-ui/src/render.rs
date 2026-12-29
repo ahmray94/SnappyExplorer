@@ -130,6 +130,8 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
         crate::tool_modal::draw_tool_modal(d2d, state, layout);
     }
 
+    crate::transfer_ui::draw_transfer_overlay(d2d, state, layout);
+
     if let DragMode::FileDrag {
         paths,
         current_x,
@@ -926,12 +928,30 @@ fn draw_pane(
                                 RectF::new(
                                     col.rect.x + name_offset,
                                     ry,
-                                    (col.rect.w - name_offset - 6.0).max(8.0),
+                                    (col.rect.w - name_offset - 28.0).max(8.0),
                                     ROW_H,
                                 ),
                                 &d2d.font_ui,
                                 name_color,
                             );
+                            if state.config.dev_mode {
+                                if let Some(badge) = state.git_status.badges.get(&entry.name_lower) {
+                                    let bcol = match badge {
+                                        snappy_tools::GitBadge::Modified => [0.96, 0.72, 0.24, 1.0],
+                                        snappy_tools::GitBadge::Added => [0.30, 0.84, 0.50, 1.0],
+                                        snappy_tools::GitBadge::Untracked => [0.46, 0.78, 0.98, 1.0],
+                                        snappy_tools::GitBadge::Deleted => [0.95, 0.36, 0.40, 1.0],
+                                        snappy_tools::GitBadge::Renamed => [0.76, 0.54, 0.98, 1.0],
+                                        snappy_tools::GitBadge::Conflict => [1.0, 0.30, 0.30, 1.0],
+                                    };
+                                    d2d.draw_text(
+                                        badge.short_code(),
+                                        RectF::new(col.rect.right() - 22.0, ry, 18.0, ROW_H),
+                                        &d2d.font_ui_bold,
+                                        bcol,
+                                    );
+                                }
+                            }
                         }
                         SortColumn::Modified => {
                             d2d.draw_text(
@@ -1033,6 +1053,79 @@ fn draw_pane(
                         pane_layout.viewport.bottom(),
                         1.0,
                         pal.accent_soft,
+                    );
+                }
+            }
+        }
+        ViewMode::Columns => {
+            let (col1, col2, col3) = pane_layout.miller_columns();
+            // Column borders
+            d2d.draw_line(col1.right(), col1.y, col1.right(), col1.bottom(), 1.0, pal.border_subtle);
+            d2d.draw_line(col2.right(), col2.y, col2.right(), col2.bottom(), 1.0, pal.border_subtle);
+
+            let max_rows = ((col1.h / ROW_H).floor() as usize).max(1);
+            // Col 1: Parent directory
+            for (i, e) in state.miller_parent_entries.iter().take(max_rows).enumerate() {
+                let ry = col1.y + i as f32 * ROW_H;
+                let r = RectF::new(col1.x + 4.0, ry + 1.0, (col1.w - 8.0).max(8.0), ROW_H - 2.0);
+                if e.path == tab.path {
+                    d2d.fill_rounded(r, 5.0, pal.accent_soft);
+                }
+                d2d.draw_file_icon(col1.x + 10.0, ry + 7.0, 15.0, e.kind, pal.icon_color(e.kind), pal.surface_bg);
+                d2d.draw_text(
+                    &e.name,
+                    RectF::new(col1.x + 31.0, ry, (col1.w - 38.0).max(8.0), ROW_H),
+                    &d2d.font_small,
+                    if e.path == tab.path { pal.accent } else { pal.text_secondary },
+                );
+            }
+
+            // Col 2: Current directory
+            let first_row = (tab.scroll_y / ROW_H).floor().max(0.0) as usize;
+            let vis = (col2.h / ROW_H).ceil() as usize + 1;
+            let last_row = (first_row + vis).min(tab.filtered.len());
+            for row in first_row..last_row {
+                let entry_idx = tab.filtered[row];
+                let e = &tab.entries[entry_idx];
+                let ry = col2.y + row as f32 * ROW_H - tab.scroll_y;
+                let r = RectF::new(col2.x + 4.0, ry + 1.0, (col2.w - 8.0).max(8.0), ROW_H - 2.0);
+                let is_sel = tab.selected.contains(&entry_idx);
+                let is_foc = tab.focused_row == Some(row) && is_active_pane;
+                if is_sel || is_foc {
+                    d2d.fill_rounded(r, 5.0, pal.row_selected_bg);
+                }
+                d2d.draw_file_icon(col2.x + 10.0, ry + 7.0, 15.0, e.kind, pal.icon_color(e.kind), pal.surface_bg);
+                let suffix = if e.is_dir { "  ›" } else { "" };
+                d2d.draw_text(
+                    &format!("{}{suffix}", e.name),
+                    RectF::new(col2.x + 31.0, ry, (col2.w - 38.0).max(8.0), ROW_H),
+                    &d2d.font_ui,
+                    pal.text_primary,
+                );
+            }
+
+            // Col 3: Child folder peek
+            if state.miller_child_entries.is_empty() {
+                let hint = if state.miller_child_path.is_some() {
+                    "(Empty folder)"
+                } else {
+                    "Select a folder to peek"
+                };
+                d2d.draw_text(
+                    hint,
+                    RectF::new(col3.x + 12.0, col3.y + 12.0, (col3.w - 20.0).max(8.0), 24.0),
+                    &d2d.font_small,
+                    pal.text_muted,
+                );
+            } else {
+                for (i, e) in state.miller_child_entries.iter().take(max_rows).enumerate() {
+                    let ry = col3.y + i as f32 * ROW_H;
+                    d2d.draw_file_icon(col3.x + 10.0, ry + 7.0, 15.0, e.kind, pal.icon_color(e.kind), pal.surface_bg);
+                    d2d.draw_text(
+                        &e.name,
+                        RectF::new(col3.x + 31.0, ry, (col3.w - 38.0).max(8.0), ROW_H),
+                        &d2d.font_small,
+                        pal.text_secondary,
                     );
                 }
             }
@@ -1640,22 +1733,37 @@ fn draw_status_bar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
     let tab = state.active();
     let total_str = format!("{} items", format_count(tab.filtered.len()));
     let sel = tab.selected_entries();
+    let branch_suffix = if state.config.dev_mode {
+        state
+            .git_status
+            .branch
+            .as_deref()
+            .map(|b| format!("   •   ⎇ {b}"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let transfer_suffix = if state.transfer_worker.has_active_jobs() {
+        "   •   Transfers Active (Ctrl+J)"
+    } else {
+        ""
+    };
     let left_text = if !sel.is_empty() {
         let sel_bytes: u64 = sel.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
         if sel_bytes > 0 {
             format!(
-                "{total_str}   •   {} selected ({})   •   Ctrl+K Commands",
+                "{total_str}   •   {} selected ({}){branch_suffix}{transfer_suffix}   •   Ctrl+K",
                 format_count(sel.len()),
                 format_bytes(sel_bytes)
             )
         } else {
             format!(
-                "{total_str}   •   {} selected   •   Ctrl+K Commands",
+                "{total_str}   •   {} selected{branch_suffix}{transfer_suffix}   •   Ctrl+K",
                 format_count(sel.len())
             )
         }
     } else {
-        format!("{total_str}   •   Ctrl+K Commands")
+        format!("{total_str}{branch_suffix}{transfer_suffix}   •   Ctrl+K Commands")
     };
 
     d2d.draw_text(

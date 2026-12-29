@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use snappy_core::{
-    sort_entries, split_breadcrumbs, AppConfig, DriveInfo, FileEntry, QuickPlace, SortColumn,
-    SortDirection, ThemeMode, ThemePalette, ViewMode,
+    sort_entries, split_breadcrumbs, AppConfig, DriveInfo, FileEntry, FolderFormat, QuickIcon,
+    QuickPlace, SortColumn, SortDirection, ThemeMode, ThemePalette, ViewMode,
 };
 use snappy_fs::worker::DirLoadRequest;
 use snappy_fs::{enumerate_drives, known_places, DirWatcher, FsWorker};
@@ -17,10 +19,11 @@ use snappy_preview::{
 };
 use snappy_shell::{UpdateEvent, UpdateInfo, UpdateWorker};
 use snappy_tools::{
-    compare_folders, preview_batch_rename, DuplicateReport, DuplicateWorker, FileHashes,
-    FolderDiffReport, HashWorker, RenamePreviewItem, RenameRule, TagColor, TagStore, TreemapData,
-    TreemapWorker,
+    compare_folders, evaluate_rules, preview_batch_rename, DuplicateReport, DuplicateWorker,
+    FileHashes, FolderDiffReport, GitDirStatus, GitStatusWorker, HashWorker, RenamePreviewItem,
+    RenameRule, RuleRunReport, RuleStore, TagColor, TagStore, TreemapData, TreemapWorker,
 };
+use snappy_transfer::{TransferKind, TransferStatus, TransferWorker};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -36,6 +39,17 @@ pub const WM_APP_UPDATE_EVENT: u32 = 0x8006;
 pub const WM_APP_SEARCH_DONE: u32 = 0x8007;
 pub const WM_APP_SIZES_DONE: u32 = 0x8008;
 pub const WM_APP_TOOL_DONE: u32 = 0x8009;
+pub const WM_APP_TRANSFER_EVENT: u32 = 0x800A;
+pub const WM_APP_GIT_DONE: u32 = 0x800B;
+
+#[derive(Debug, Clone)]
+pub enum UndoOp {
+    Rename { from: PathBuf, to: PathBuf },
+    BatchRename { pairs: Vec<(PathBuf, PathBuf)> },
+    CreateFolder { path: PathBuf },
+    CreateFile { path: PathBuf },
+    Move { pairs: Vec<(PathBuf, PathBuf)> },
+}
 
 pub const SECONDARY_TAB_ID: u64 = 0;
 
@@ -113,6 +127,10 @@ pub enum ToolModal {
         report: Option<FolderDiffReport>,
         scroll_y: f32,
     },
+    FolderRules {
+        report: Option<RuleRunReport>,
+        scroll_y: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +138,9 @@ pub enum ContextAction {
     Open,
     OpenContainingFolder,
     TogglePreview,
+    ExtractHere,
+    ExtractToFolder,
+    CompressToZip,
     Copy,
     Cut,
     Paste,
@@ -130,9 +151,18 @@ pub enum ContextAction {
     ComputeHashes,
     DiskTreemap,
     FindDuplicates,
+    ConvertImagePng,
+    ConvertImageWebp,
+    ConvertImageJpeg,
+    ResizeImage1920,
     LabelColor(TagColor),
     CopyPath,
+    CopyWslPath,
+    CopyPosixPath,
+    CopyRelativePath,
     OpenTerminal,
+    RevealInExplorer,
+    ClassicShellMenu,
     Properties,
     NewFolder,
     NewFile,
@@ -406,7 +436,7 @@ impl Tab {
 
     pub fn ensure_item_visible(&mut self, item: usize, mode: ViewMode, cols: usize, viewport_h: f32) {
         let (top, bottom, content_h) = match mode {
-            ViewMode::Details => {
+            ViewMode::Details | ViewMode::Columns => {
                 let top = item as f32 * ROW_H;
                 (top, top + ROW_H, self.filtered.len() as f32 * ROW_H)
             }
@@ -544,6 +574,25 @@ pub struct AppState {
     pub treemap_worker: TreemapWorker,
     pub tool_gen: u64,
     pub tool_modal: ToolModal,
+
+    // v1.0 upgrades state
+    pub hwnd_shared: Arc<AtomicIsize>,
+    pub transfer_worker: TransferWorker,
+    pub show_transfer_queue: bool,
+    pub transfer_apply_all_conflict: bool,
+    pub completed_transfer_ids: HashSet<u64>,
+
+    pub git_worker: GitStatusWorker,
+    pub git_status: GitDirStatus,
+
+    pub rule_store: RuleStore,
+    pub undo_stack: Vec<UndoOp>,
+    pub redo_stack: Vec<UndoOp>,
+
+    pub miller_parent_path: Option<PathBuf>,
+    pub miller_parent_entries: Vec<FileEntry>,
+    pub miller_child_path: Option<PathBuf>,
+    pub miller_child_entries: Vec<FileEntry>,
 }
 
 impl AppState {
@@ -553,7 +602,22 @@ impl AppState {
             config.columns = snappy_core::default_columns();
         }
         let palette = ThemePalette::from_mode(config.theme);
-        let places = known_places();
+        let mut places = known_places();
+        for wsl in snappy_network::discover_wsl_distros() {
+            if !places.iter().any(|p| p.path == wsl.path) {
+                places.push(wsl);
+            }
+        }
+        for bm in &config.network_bookmarks {
+            let p = PathBuf::from(&bm.path);
+            if !places.iter().any(|ex| ex.path == p) {
+                places.push(QuickPlace {
+                    name: bm.name.clone(),
+                    path: p,
+                    icon: QuickIcon::Folder,
+                });
+            }
+        }
         let drives = enumerate_drives();
 
         let fallback_path = places
@@ -652,6 +716,429 @@ impl AppState {
             treemap_worker: TreemapWorker::spawn(),
             tool_gen: 0,
             tool_modal: ToolModal::None,
+
+            hwnd_shared: Arc::new(AtomicIsize::new(0)),
+            transfer_worker: TransferWorker::spawn(|| {}),
+            show_transfer_queue: false,
+            transfer_apply_all_conflict: false,
+            completed_transfer_ids: HashSet::new(),
+
+            git_worker: GitStatusWorker::spawn(),
+            git_status: GitDirStatus::default(),
+
+            rule_store: RuleStore::load(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+
+            miller_parent_path: None,
+            miller_parent_entries: Vec::new(),
+            miller_child_path: None,
+            miller_child_entries: Vec::new(),
+        }
+    }
+
+    pub fn init_transfer_worker(&mut self, hwnd: HWND) {
+        self.hwnd_shared.store(hwnd.0 as isize, Ordering::Relaxed);
+        let hwnd_ref = Arc::clone(&self.hwnd_shared);
+        self.transfer_worker = TransferWorker::spawn(move || {
+            let raw = hwnd_ref.load(Ordering::Relaxed);
+            if raw != 0 {
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(raw as *mut _),
+                        WM_APP_TRANSFER_EVENT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+    }
+
+    pub fn enqueue_transfer(&mut self, sources: Vec<PathBuf>, dest_dir: PathBuf, kind: TransferKind) {
+        if sources.is_empty() {
+            return;
+        }
+        if snappy_archive::parse_virtual_path(&dest_dir).is_some() {
+            self.show_toast("Direct copy into archives isn't supported yet — extract first.");
+            return;
+        }
+        let verify = self.config.verify_transfers_blake3;
+        self.transfer_worker.enqueue(sources, dest_dir, kind, verify);
+        self.show_transfer_queue = true;
+    }
+
+    pub fn drain_transfer_events(&mut self) -> bool {
+        let snaps = self.transfer_worker.snapshots();
+        let mut newly_done = false;
+        for j in snaps {
+            if matches!(
+                j.status,
+                TransferStatus::Completed | TransferStatus::Failed | TransferStatus::Cancelled
+            ) && self.completed_transfer_ids.insert(j.id)
+            {
+                newly_done = true;
+                if j.status == TransferStatus::Completed && !j.moved_pairs.is_empty() {
+                    self.push_undo(UndoOp::Move {
+                        pairs: j.moved_pairs.clone(),
+                    });
+                }
+                if j.status == TransferStatus::Completed {
+                    let v = if j.verified_ok == Some(true) {
+                        " (BLAKE3 verified ✓)"
+                    } else {
+                        ""
+                    };
+                    self.show_toast(format!("Transfer complete: {} file(s){v}", j.files_done));
+                } else if j.status == TransferStatus::Failed {
+                    self.show_toast(
+                        j.error
+                            .unwrap_or_else(|| "Transfer finished with errors.".to_string()),
+                    );
+                }
+            }
+        }
+        if newly_done {
+            self.trigger_load_visible();
+        }
+        true
+    }
+
+    pub fn push_undo(&mut self, op: UndoOp) {
+        self.undo_stack.push(op);
+        if self.undo_stack.len() > 50 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    pub fn perform_undo(&mut self) {
+        let Some(op) = self.undo_stack.pop() else {
+            self.show_toast("Nothing to undo.");
+            return;
+        };
+        let msg = match &op {
+            UndoOp::Rename { from, to } => match std::fs::rename(to, from) {
+                Ok(()) => "Undid rename",
+                Err(e) => {
+                    self.show_toast(format!("Undo rename failed: {e}"));
+                    return;
+                }
+            },
+            UndoOp::BatchRename { pairs } => {
+                match snappy_tools::undo_batch_rename(pairs) {
+                    Ok(_) => "Undid batch rename",
+                    Err(e) => {
+                        self.show_toast(format!("Undo batch rename failed: {e}"));
+                        return;
+                    }
+                }
+            }
+            UndoOp::CreateFolder { path } => match std::fs::remove_dir(path) {
+                Ok(()) => "Undid new folder",
+                Err(e) => {
+                    self.show_toast(format!("Undo folder failed (not empty?): {e}"));
+                    return;
+                }
+            },
+            UndoOp::CreateFile { path } => match std::fs::remove_file(path) {
+                Ok(()) => "Undid new file",
+                Err(e) => {
+                    self.show_toast(format!("Undo file failed: {e}"));
+                    return;
+                }
+            },
+            UndoOp::Move { pairs } => {
+                let mut ok_count = 0usize;
+                for (orig, moved) in pairs {
+                    if let Some(p) = orig.parent() {
+                        let _ = std::fs::create_dir_all(p);
+                    }
+                    if std::fs::rename(moved, orig).is_ok() {
+                        ok_count += 1;
+                    }
+                }
+                if ok_count == 0 {
+                    self.show_toast("Undo move failed.");
+                    return;
+                }
+                "Undid move"
+            }
+        };
+        self.redo_stack.push(op);
+        self.trigger_load_visible();
+        self.show_toast(msg);
+    }
+
+    pub fn perform_redo(&mut self) {
+        let Some(op) = self.redo_stack.pop() else {
+            self.show_toast("Nothing to redo.");
+            return;
+        };
+        let msg = match &op {
+            UndoOp::Rename { from, to } => match std::fs::rename(from, to) {
+                Ok(()) => "Redid rename",
+                Err(e) => {
+                    self.show_toast(format!("Redo rename failed: {e}"));
+                    return;
+                }
+            },
+            UndoOp::BatchRename { pairs } => {
+                let mut ok = 0usize;
+                for (from, to) in pairs {
+                    if std::fs::rename(from, to).is_ok() {
+                        ok += 1;
+                    }
+                }
+                if ok == 0 {
+                    self.show_toast("Redo batch rename failed.");
+                    return;
+                }
+                "Redid batch rename"
+            }
+            UndoOp::CreateFolder { path } => match std::fs::create_dir_all(path) {
+                Ok(()) => "Redid new folder",
+                Err(e) => {
+                    self.show_toast(format!("Redo folder failed: {e}"));
+                    return;
+                }
+            },
+            UndoOp::CreateFile { path } => match std::fs::File::create(path) {
+                Ok(_) => "Redid new file",
+                Err(e) => {
+                    self.show_toast(format!("Redo file failed: {e}"));
+                    return;
+                }
+            },
+            UndoOp::Move { pairs } => {
+                let mut ok = 0usize;
+                for (orig, moved) in pairs {
+                    if let Some(p) = moved.parent() {
+                        let _ = std::fs::create_dir_all(p);
+                    }
+                    if std::fs::rename(orig, moved).is_ok() {
+                        ok += 1;
+                    }
+                }
+                if ok == 0 {
+                    self.show_toast("Redo move failed.");
+                    return;
+                }
+                "Redid move"
+            }
+        };
+        self.undo_stack.push(op);
+        self.trigger_load_visible();
+        self.show_toast(msg);
+    }
+
+    pub fn request_git_status_if_enabled(&mut self) {
+        if !self.config.dev_mode {
+            return;
+        }
+        let dir = self.active().path.clone();
+        if snappy_archive::parse_virtual_path(&dir).is_some() {
+            self.git_status = GitDirStatus::default();
+            return;
+        }
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.git_worker.request(dir, move || {
+            if hwnd_raw != 0 {
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_APP_GIT_DONE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+    }
+
+    pub fn drain_git_events(&mut self) -> bool {
+        let mut updated = false;
+        while let Some(st) = self.git_worker.try_recv() {
+            self.git_status = st;
+            updated = true;
+        }
+        updated
+    }
+
+    pub fn refresh_miller_columns(&mut self) {
+        if self.config.view_mode != ViewMode::Columns {
+            return;
+        }
+        let cur = self.active().path.clone();
+        let parent = snappy_archive::virtual_parent_path(&cur)
+            .or_else(|| cur.parent().map(Path::to_path_buf));
+        if self.miller_parent_path != parent {
+            self.miller_parent_path = parent.clone();
+            self.miller_parent_entries = parent
+                .and_then(|p| snappy_fs::list_directory(&p, self.config.show_hidden).ok())
+                .map(|mut v| {
+                    sort_entries(&mut v, SortColumn::Name, SortDirection::Ascending);
+                    v.truncate(500);
+                    v
+                })
+                .unwrap_or_default();
+        }
+        let child = self
+            .active()
+            .focused_entry()
+            .filter(|e| e.is_dir || snappy_archive::is_supported_archive_file(&e.path))
+            .map(|e| {
+                if e.is_dir {
+                    e.path.clone()
+                } else {
+                    snappy_archive::make_virtual_path(&e.path, "")
+                }
+            });
+        if self.miller_child_path != child {
+            self.miller_child_path = child.clone();
+            self.miller_child_entries = child
+                .and_then(|p| snappy_fs::list_directory(&p, self.config.show_hidden).ok())
+                .map(|mut v| {
+                    sort_entries(&mut v, SortColumn::Name, SortDirection::Ascending);
+                    v.truncate(500);
+                    v
+                })
+                .unwrap_or_default();
+        }
+    }
+
+    pub fn open_folder_rules_modal(&mut self) {
+        let rep = evaluate_rules(&self.rule_store, &mut self.tag_store, true);
+        self.tool_modal = ToolModal::FolderRules {
+            report: Some(rep),
+            scroll_y: 0.0,
+        };
+    }
+
+    pub fn remember_current_folder_format(&mut self) {
+        let tab = self.active();
+        let dir = tab.path.clone();
+        let fmt = FolderFormat {
+            view_mode: self.config.view_mode,
+            sort_column: tab.sort_col,
+            sort_ascending: tab.sort_dir == SortDirection::Ascending,
+        };
+        self.config.set_folder_format(&dir, fmt);
+        self.show_toast("Remembered view & sort for this folder");
+    }
+
+    pub fn reset_current_folder_format(&mut self) {
+        let dir = self.active().path.clone();
+        self.config.clear_folder_format(&dir);
+        self.show_toast("Reset folder format to default");
+    }
+
+    pub fn extract_selected_archive(&mut self, into_subfolder: bool) {
+        let cur_dir = self.active().path.clone();
+        let Some(entry) = self.active().focused_entry().cloned() else {
+            self.show_toast("Select an archive to extract.");
+            return;
+        };
+        let (archive_path, inner_prefix, dest_dir) =
+            if let Some((arch, inner)) = snappy_archive::parse_virtual_path(&entry.path) {
+                let parent = arch.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+                let dest = if into_subfolder {
+                    let stem = arch
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "Extracted".to_string());
+                    parent.join(stem)
+                } else {
+                    parent
+                };
+                (arch, if inner.is_empty() { None } else { Some(inner) }, dest)
+            } else if snappy_archive::is_supported_archive_file(&entry.path) {
+                let dest = if into_subfolder {
+                    let stem = entry
+                        .path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "Extracted".to_string());
+                    cur_dir.join(stem.trim_end_matches(".tar"))
+                } else {
+                    cur_dir.clone()
+                };
+                (entry.path.clone(), None, dest)
+            } else {
+                self.show_toast("Selected file is not a supported archive (.zip/.tar/.tar.gz).");
+                return;
+            };
+
+        match snappy_archive::extract_archive(&archive_path, &dest_dir, inner_prefix.as_deref()) {
+            Ok(n) => {
+                self.show_toast(format!("Extracted {n} file(s) → {}", dest_dir.display()));
+                self.trigger_load_visible();
+            }
+            Err(e) => self.show_toast(format!("Extract failed: {e}")),
+        }
+    }
+
+    pub fn compress_selected_to_zip(&mut self) {
+        let dir = self.active().path.clone();
+        if snappy_archive::parse_virtual_path(&dir).is_some() {
+            self.show_toast("Cannot compress directly inside an archive.");
+            return;
+        }
+        let sources: Vec<PathBuf> = self
+            .active()
+            .selected_entries()
+            .into_iter()
+            .map(|e| e.path.clone())
+            .collect();
+        if sources.is_empty() {
+            self.show_toast("Select one or more items to compress.");
+            return;
+        }
+        let base_stem = if sources.len() == 1 {
+            sources[0]
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Archive".to_string())
+        } else {
+            "Archive".to_string()
+        };
+        let mut dest_zip = dir.join(format!("{base_stem}.zip"));
+        let mut i = 1usize;
+        while dest_zip.exists() {
+            dest_zip = dir.join(format!("{base_stem} ({i}).zip"));
+            i += 1;
+        }
+        match snappy_archive::compress_to_zip(&sources, &dest_zip) {
+            Ok(n) => {
+                let name = dest_zip
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.show_toast(format!("Created {name} ({n} file(s))"));
+                self.trigger_load_visible();
+            }
+            Err(e) => self.show_toast(format!("ZIP failed: {e}")),
+        }
+    }
+
+    pub fn run_media_action(&mut self, fmt: snappy_tools::ImageTargetFormat, max_dim: Option<u32>) {
+        let imgs: Vec<PathBuf> = self
+            .active()
+            .selected_entries()
+            .into_iter()
+            .filter(|e| !e.is_dir && snappy_tools::is_convertible_image(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        if imgs.is_empty() {
+            self.show_toast("Select one or more image files first.");
+            return;
+        }
+        match snappy_tools::convert_images(&imgs, fmt, max_dim) {
+            Ok(out) => {
+                self.show_toast(format!("Saved {} processed image(s)", out.len()));
+                self.trigger_load_visible();
+            }
+            Err(e) => self.show_toast(e),
         }
     }
 
@@ -934,11 +1421,17 @@ impl AppState {
 
     pub fn sync_watchers(&self) {
         if let Some(w) = &self.primary_watcher {
-            w.watch(self.tabs[self.active_tab].path.clone());
+            let p = &self.tabs[self.active_tab].path;
+            if snappy_archive::parse_virtual_path(p).is_none() {
+                w.watch(p.clone());
+            }
         }
         if self.config.dual_pane {
             if let Some(w) = &self.secondary_watcher {
-                w.watch(self.secondary_tab.path.clone());
+                let p = &self.secondary_tab.path;
+                if snappy_archive::parse_virtual_path(p).is_none() {
+                    w.watch(p.clone());
+                }
             }
         }
     }
@@ -1009,6 +1502,11 @@ impl AppState {
             self.config.view_mode = mode;
             self.pane_mut(PaneId::Primary).scroll_y = 0.0;
             self.pane_mut(PaneId::Secondary).scroll_y = 0.0;
+            if mode == ViewMode::Columns {
+                self.miller_parent_path = None;
+                self.miller_child_path = None;
+                self.refresh_miller_columns();
+            }
             self.config.save();
         }
     }
@@ -1016,7 +1514,8 @@ impl AppState {
     pub fn toggle_view_mode(&mut self) {
         let next = match self.config.view_mode {
             ViewMode::Details => ViewMode::Grid,
-            ViewMode::Grid => ViewMode::Details,
+            ViewMode::Grid => ViewMode::Columns,
+            ViewMode::Columns => ViewMode::Details,
         };
         self.set_view_mode(next);
     }
@@ -1364,19 +1863,46 @@ impl AppState {
     }
 
     pub fn navigate_to(&mut self, target: PathBuf, record_history: bool) {
-        if !target.exists() {
+        let is_virtual = snappy_archive::parse_virtual_path(&target).is_some();
+        if !is_virtual && !target.exists() {
             self.show_toast(format!("Path not found: {}", target.display()));
             return;
         }
+        let saved_fmt = self.config.get_folder_format(&target);
+        if let Some(fmt) = saved_fmt {
+            self.config.view_mode = fmt.view_mode;
+        }
         let pane = self.active_pane;
         let tab = self.pane_mut(pane);
+        if let Some(fmt) = saved_fmt {
+            tab.sort_col = fmt.sort_column;
+            tab.sort_dir = if fmt.sort_ascending {
+                SortDirection::Ascending
+            } else {
+                SortDirection::Descending
+            };
+        }
         if record_history && tab.path != target {
             tab.history.truncate(tab.history_idx + 1);
             tab.history.push(target.clone());
             tab.history_idx = tab.history.len() - 1;
         }
         tab.path = target.clone();
-        tab.title = tab_title_for(&target);
+        tab.title = if is_virtual {
+            let (arch, inner) = snappy_archive::parse_virtual_path(&target).unwrap_or_default();
+            if inner.is_empty() {
+                format!(
+                    "{} [zip]",
+                    arch.file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                )
+            } else {
+                inner.rsplit('/').next().unwrap_or(&inner).to_string()
+            }
+        } else {
+            tab_title_for(&target)
+        };
         tab.selected.clear();
         tab.focused_row = None;
         tab.anchor_row = None;
@@ -1388,6 +1914,7 @@ impl AppState {
         }
         self.trigger_load_pane(pane);
         self.sync_watchers();
+        self.request_git_status_if_enabled();
     }
 
     pub fn go_back(&mut self) {
@@ -1421,8 +1948,13 @@ impl AppState {
     }
 
     pub fn go_up(&mut self) {
-        if let Some(parent) = self.active().path.parent().map(|p| p.to_path_buf()) {
-            if parent != self.active().path {
+        let cur = self.active().path.clone();
+        if let Some(vparent) = snappy_archive::virtual_parent_path(&cur) {
+            self.navigate_to(vparent, true);
+            return;
+        }
+        if let Some(parent) = cur.parent().map(|p| p.to_path_buf()) {
+            if parent != cur {
                 self.navigate_to(parent, true);
             }
         }
@@ -1740,6 +2272,8 @@ impl AppState {
                     self.request_folder_sizes_for_pane(pid);
                 }
             }
+            self.request_git_status_if_enabled();
+            self.refresh_miller_columns();
             self.request_preview_for_focused();
         }
         updated
@@ -1955,6 +2489,91 @@ impl AppState {
                 label: "Copy Full Path",
                 shortcut: "Ctrl+Shift+C",
                 action: ContextAction::CopyPath,
+                danger: false,
+                separator_before: false,
+            });
+            if self.config.dev_mode {
+                items.push(ContextMenuItem {
+                    label: "Copy WSL Path",
+                    shortcut: "",
+                    action: ContextAction::CopyWslPath,
+                    danger: false,
+                    separator_before: false,
+                });
+                items.push(ContextMenuItem {
+                    label: "Copy POSIX Path",
+                    shortcut: "",
+                    action: ContextAction::CopyPosixPath,
+                    danger: false,
+                    separator_before: false,
+                });
+            }
+            let focused_is_archive = self
+                .active()
+                .focused_entry()
+                .is_some_and(|e| snappy_archive::is_supported_archive_file(&e.path));
+            let focused_is_image = self
+                .active()
+                .focused_entry()
+                .is_some_and(|e| !e.is_dir && snappy_tools::is_convertible_image(&e.path));
+            if focused_is_archive {
+                items.push(ContextMenuItem {
+                    label: "Extract Here",
+                    shortcut: "",
+                    action: ContextAction::ExtractHere,
+                    danger: false,
+                    separator_before: true,
+                });
+                items.push(ContextMenuItem {
+                    label: "Extract to Subfolder",
+                    shortcut: "",
+                    action: ContextAction::ExtractToFolder,
+                    danger: false,
+                    separator_before: false,
+                });
+            } else {
+                items.push(ContextMenuItem {
+                    label: "Compress to ZIP",
+                    shortcut: "",
+                    action: ContextAction::CompressToZip,
+                    danger: false,
+                    separator_before: true,
+                });
+            }
+            if focused_is_image {
+                items.push(ContextMenuItem {
+                    label: "Convert → WebP",
+                    shortcut: "",
+                    action: ContextAction::ConvertImageWebp,
+                    danger: false,
+                    separator_before: true,
+                });
+                items.push(ContextMenuItem {
+                    label: "Convert → PNG",
+                    shortcut: "",
+                    action: ContextAction::ConvertImagePng,
+                    danger: false,
+                    separator_before: false,
+                });
+                items.push(ContextMenuItem {
+                    label: "Resize (Max 1920px)",
+                    shortcut: "",
+                    action: ContextAction::ResizeImage1920,
+                    danger: false,
+                    separator_before: false,
+                });
+            }
+            items.push(ContextMenuItem {
+                label: "Reveal in Windows Explorer",
+                shortcut: "",
+                action: ContextAction::RevealInExplorer,
+                danger: false,
+                separator_before: true,
+            });
+            items.push(ContextMenuItem {
+                label: "More Windows Options ▸",
+                shortcut: "",
+                action: ContextAction::ClassicShellMenu,
                 danger: false,
                 separator_before: false,
             });
