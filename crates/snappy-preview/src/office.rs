@@ -44,7 +44,7 @@ pub fn preview_odt(path: &Path) -> Result<(String, String), String> {
     }
 
     let text = extract_odt_xml_text(&xml, 120_000);
-    let badge = "OpenDocument Text (Independent Parser)".to_string();
+    let badge = "OpenDocument (Independent Parser)".to_string();
     Ok((badge, text))
 }
 

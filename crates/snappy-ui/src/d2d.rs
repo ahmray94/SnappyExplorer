@@ -32,6 +32,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use crate::layout::RectF;
 
 const MAX_GPU_THUMBS: usize = 120;
+const MAX_GPU_PDF_PAGES: usize = 10;
 
 pub fn to_d2d_color(c: Rgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -62,6 +63,8 @@ pub struct D2dContext {
     pub brush: Option<ID2D1SolidColorBrush>,
     pub syn_brushes: Option<[ID2D1SolidColorBrush; 6]>,
     pub preview_bitmap: Option<(u64, ID2D1Bitmap)>,
+    pub pdf_page_bitmaps: HashMap<(u64, usize), ID2D1Bitmap>,
+    pub pdf_page_order: VecDeque<(u64, usize)>,
     pub thumb_bitmaps: HashMap<PathBuf, ID2D1Bitmap>,
     pub thumb_order: VecDeque<PathBuf>,
 
@@ -219,6 +222,8 @@ impl D2dContext {
                 brush: None,
                 syn_brushes: None,
                 preview_bitmap: None,
+                pdf_page_bitmaps: HashMap::new(),
+                pdf_page_order: VecDeque::new(),
                 thumb_bitmaps: HashMap::new(),
                 thumb_order: VecDeque::new(),
                 font_ui,
@@ -307,11 +312,51 @@ impl D2dContext {
 
     pub fn discard_device_resources(&mut self) {
         self.preview_bitmap = None;
+        self.pdf_page_bitmaps.clear();
+        self.pdf_page_order.clear();
         self.thumb_bitmaps.clear();
         self.thumb_order.clear();
         self.syn_brushes = None;
         self.brush = None;
         self.target = None;
+    }
+
+    pub fn clear_pdf_pages_except(&mut self, doc_gen: u64) {
+        if self.pdf_page_bitmaps.keys().any(|&(g, _)| g != doc_gen) {
+            self.pdf_page_bitmaps.retain(|&(g, _), _| g == doc_gen);
+            self.pdf_page_order.retain(|&(g, _)| g == doc_gen);
+        }
+    }
+
+    pub fn clear_all_pdf_pages(&mut self) {
+        self.pdf_page_bitmaps.clear();
+        self.pdf_page_order.clear();
+    }
+
+    pub fn upload_pdf_page(
+        &mut self,
+        doc_gen: u64,
+        page_index: usize,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+    ) {
+        let key = (doc_gen, page_index);
+        if let Some(bmp) = self.create_bgra_bitmap(width, height, bgra) {
+            if !self.pdf_page_bitmaps.contains_key(&key) {
+                if self.pdf_page_bitmaps.len() >= MAX_GPU_PDF_PAGES {
+                    if let Some(old) = self.pdf_page_order.pop_front() {
+                        self.pdf_page_bitmaps.remove(&old);
+                    }
+                }
+                self.pdf_page_order.push_back(key);
+            }
+            self.pdf_page_bitmaps.insert(key, bmp);
+        }
+    }
+
+    pub fn get_pdf_page(&self, doc_gen: u64, page_index: usize) -> Option<&ID2D1Bitmap> {
+        self.pdf_page_bitmaps.get(&(doc_gen, page_index))
     }
 
     pub fn upload_preview_bitmap(&mut self, gen: u64, width: u32, height: u32, bgra: &[u8]) {

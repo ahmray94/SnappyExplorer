@@ -9,8 +9,8 @@ use snappy_core::{
 use snappy_fs::worker::DirLoadRequest;
 use snappy_fs::{enumerate_drives, known_places, DirWatcher, FsWorker};
 use snappy_preview::{
-    is_thumb_image_ext, PreviewData, PreviewRequest, PreviewWorker, ThumbRequest, ThumbResult,
-    ThumbWorker,
+    is_thumb_image_ext, PdfPageBitmap, PreviewContent, PreviewData, PreviewEvent, PreviewJob,
+    PreviewWorker, ThumbRequest, ThumbResult, ThumbWorker,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -164,6 +164,7 @@ pub enum DragMode {
     DualSplit,
     PreviewSplit,
     Scrollbar(PaneId),
+    PreviewScrollbar,
     PreviewPan {
         last_x: f32,
         last_y: f32,
@@ -404,9 +405,13 @@ pub struct AppState {
     pub preview_loading: bool,
     pub preview_scroll_y: f32,
     pub preview_pdf_page: usize,
+    pub preview_pdf_total_h: f32,
     pub preview_zoom: f32,
     pub preview_pan_x: f32,
     pub preview_pan_y: f32,
+    pub pdf_pages_ready: Vec<PdfPageBitmap>,
+    pub pdf_pages_requested: HashSet<(u64, usize)>,
+    pub pdf_clear_gpu_cache: bool,
 
     pub thumb_worker: ThumbWorker,
     pub thumb_requested: HashSet<PathBuf>,
@@ -502,9 +507,13 @@ impl AppState {
             preview_loading: false,
             preview_scroll_y: 0.0,
             preview_pdf_page: 0,
+            preview_pdf_total_h: 0.0,
             preview_zoom: 1.0,
             preview_pan_x: 0.0,
             preview_pan_y: 0.0,
+            pdf_pages_ready: Vec::new(),
+            pdf_pages_requested: HashSet::new(),
+            pdf_clear_gpu_cache: false,
             thumb_worker: ThumbWorker::spawn(),
             thumb_requested: HashSet::new(),
             thumb_ready: Vec::new(),
@@ -994,44 +1003,62 @@ impl AppState {
         }
 
         self.preview_pdf_page = 0;
+        self.preview_pdf_total_h = 0.0;
         self.preview_zoom = 1.0;
         self.preview_pan_x = 0.0;
         self.preview_pan_y = 0.0;
-        self.dispatch_preview(path, 0, 1.0);
+        self.pdf_pages_ready.clear();
+        self.pdf_pages_requested.clear();
+        self.pdf_clear_gpu_cache = true;
+        self.dispatch_open_preview(path, 1.0);
     }
 
-    pub fn preview_step_pdf_page(&mut self, delta: isize) {
+    pub fn pdf_page_rects(
+        page_dims: &[(f32, f32)],
+        canvas_w: f32,
+        zoom: f32,
+    ) -> (Vec<(f32, f32, f32)>, f32) {
+        const PAD: f32 = 12.0;
+        const GAP: f32 = 12.0;
+        const SB_W: f32 = 10.0;
+        let base_w = (canvas_w - PAD * 2.0 - SB_W).max(120.0);
+        let draw_w = base_w * zoom;
+        let mut out = Vec::with_capacity(page_dims.len());
+        let mut y = PAD;
+        for &(pw, ph) in page_dims {
+            let draw_h = (draw_w * (ph / pw.max(1.0))).max(40.0);
+            out.push((y, draw_w, draw_h));
+            y += draw_h + GAP;
+        }
+        (out, y)
+    }
+
+    pub fn preview_step_pdf_page(&mut self, delta: isize, canvas_w: f32, canvas_h: f32) {
         let Some(existing) = &self.preview_data else {
             return;
         };
-        let snappy_preview::PreviewContent::PdfPage {
-            page_index,
-            total_pages,
-            ..
-        } = &existing.content
-        else {
+        let PreviewContent::PdfDocument { page_dimensions, .. } = &existing.content else {
             return;
         };
-        if *total_pages <= 1 {
+        let total_pages = page_dimensions.len();
+        if total_pages <= 1 {
             return;
         }
-        let next = (*page_index as isize + delta).clamp(0, (*total_pages - 1) as isize) as usize;
-        if next == *page_index {
-            return;
+        let next = (self.preview_pdf_page as isize + delta)
+            .clamp(0, (total_pages - 1) as isize) as usize;
+        let (rects, total_h) = Self::pdf_page_rects(page_dimensions, canvas_w, self.preview_zoom);
+        if let Some(&(y_top, _, _)) = rects.get(next) {
+            let max_scroll = (total_h - canvas_h).max(0.0);
+            self.preview_scroll_y = (y_top - 10.0).clamp(0.0, max_scroll);
+            self.preview_pdf_page = next;
         }
-        let path = existing.meta.path.clone();
-        self.preview_pdf_page = next;
-        self.preview_pan_x = 0.0;
-        self.preview_pan_y = 0.0;
-        self.dispatch_preview(path, next, self.preview_zoom);
     }
 
     pub fn adjust_preview_zoom(&mut self, delta: f32) {
         let is_zoomable = self.preview_data.as_ref().is_some_and(|p| {
             matches!(
                 p.content,
-                snappy_preview::PreviewContent::PdfPage { .. }
-                    | snappy_preview::PreviewContent::Image { .. }
+                PreviewContent::PdfDocument { .. } | PreviewContent::Image { .. }
             )
         });
         if !is_zoomable {
@@ -1047,39 +1074,77 @@ impl AppState {
             self.preview_pan_x = 0.0;
             self.preview_pan_y = 0.0;
         }
-        // Re-render PDF page at sharper DPI when crossing zoom tiers.
-        if let Some(p) = &self.preview_data {
-            if let snappy_preview::PreviewContent::PdfPage { page_index, .. } = p.content {
-                if (next > 1.35 && old <= 1.35) || (next <= 1.35 && old > 1.35) {
-                    let path = p.meta.path.clone();
-                    self.dispatch_preview(path, page_index, next);
-                }
+        // Keep approximate scroll position proportional when zooming a scrollable PDF.
+        if self.preview_data.as_ref().is_some_and(|p| {
+            matches!(p.content, PreviewContent::PdfDocument { .. })
+        }) {
+            self.preview_scroll_y = (self.preview_scroll_y * (next / old)).max(0.0);
+            if (next > 1.35 && old <= 1.35) || (next <= 1.35 && old > 1.35) {
+                // Re-rasterize visible pages at sharper DPI cleanly.
+                self.pdf_pages_requested.clear();
+                self.pdf_clear_gpu_cache = true;
             }
         }
     }
 
     pub fn reset_preview_zoom(&mut self) {
+        let old = self.preview_zoom;
         self.preview_zoom = 1.0;
         self.preview_pan_x = 0.0;
         self.preview_pan_y = 0.0;
-        if let Some(p) = &self.preview_data {
-            if let snappy_preview::PreviewContent::PdfPage { page_index, .. } = p.content {
-                let path = p.meta.path.clone();
-                self.dispatch_preview(path, page_index, 1.0);
+        if self.preview_data.as_ref().is_some_and(|p| {
+            matches!(p.content, PreviewContent::PdfDocument { .. })
+        }) {
+            if old > 0.1 {
+                self.preview_scroll_y = (self.preview_scroll_y / old).max(0.0);
+            }
+            if old > 1.35 {
+                self.pdf_pages_requested.clear();
+                self.pdf_clear_gpu_cache = true;
             }
         }
     }
 
-    fn dispatch_preview(&mut self, path: PathBuf, page_index: usize, zoom: f32) {
+    pub fn request_pdf_page_if_needed(&mut self, page_index: usize) {
+        let doc_gen = self.preview_gen;
+        let key = (doc_gen, page_index);
+        if self.pdf_pages_requested.contains(&key) {
+            return;
+        }
+        let Some(path) = self.preview_data.as_ref().map(|p| p.meta.path.clone()) else {
+            return;
+        };
+        self.pdf_pages_requested.insert(key);
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.preview_worker.send(PreviewJob::RenderPdfPage {
+            doc_gen,
+            path,
+            page_index,
+            zoom: self.preview_zoom,
+            notify: if hwnd_raw != 0 {
+                Some(Box::new(move || unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_APP_PREVIEW_DONE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }))
+            } else {
+                None
+            },
+        });
+    }
+
+    fn dispatch_open_preview(&mut self, path: PathBuf, zoom: f32) {
         self.preview_gen = self.preview_gen.wrapping_add(1);
         self.preview_loading = true;
         self.preview_scroll_y = 0.0;
 
         let hwnd_raw = self.hwnd.0 as isize;
-        self.preview_worker.request(PreviewRequest {
+        self.preview_worker.send(PreviewJob::OpenFile {
             generation: self.preview_gen,
             path,
-            page_index,
             zoom,
             notify: if hwnd_raw != 0 {
                 Some(Box::new(move || unsafe {
@@ -1136,12 +1201,32 @@ impl AppState {
 
     pub fn drain_preview_results(&mut self) -> bool {
         let mut updated = false;
-        while let Some(res) = self.preview_worker.try_recv() {
-            if res.generation == self.preview_gen {
-                self.preview_data = Some(res.data);
-                self.preview_loading = false;
-                self.preview_scroll_y = 0.0;
-                updated = true;
+        while let Some(ev) = self.preview_worker.try_recv() {
+            match ev {
+                PreviewEvent::FileLoaded { generation, mut data } => {
+                    if generation == self.preview_gen {
+                        if let PreviewContent::PdfDocument {
+                            ref mut first_page, ..
+                        } = data.content
+                        {
+                            if let Some(fp) = first_page.take() {
+                                self.pdf_pages_requested.insert((fp.doc_gen, fp.page_index));
+                                self.pdf_pages_ready.push(fp);
+                            }
+                        }
+                        self.preview_data = Some(data);
+                        self.preview_loading = false;
+                        self.preview_scroll_y = 0.0;
+                        self.preview_pdf_page = 0;
+                        updated = true;
+                    }
+                }
+                PreviewEvent::PdfPageReady(bmp) => {
+                    if bmp.doc_gen == self.preview_gen {
+                        self.pdf_pages_ready.push(bmp);
+                        updated = true;
+                    }
+                }
             }
         }
         updated

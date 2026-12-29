@@ -5,11 +5,15 @@ use std::time::Instant;
 
 use snappy_core::{format_bytes, FileKind};
 
+use crate::extra::{
+    preview_csv, preview_epub, preview_legacy_doc, preview_media_info, preview_rtf,
+    preview_shortcut,
+};
 use crate::highlight::{highlight_source, language_label, HighlightedLine};
 use crate::office::{
     preview_docx, preview_odt, preview_pptx, preview_xlsx, preview_zip_listing,
 };
-use crate::pdf::{render_pdf_page, PdfSessionCache};
+use crate::pdf::{open_pdf_document, PdfPageBitmap, PdfSessionCache};
 
 #[derive(Debug, Clone)]
 pub struct PreviewMeta {
@@ -29,12 +33,9 @@ pub enum PreviewContent {
         orig_width: u32,
         orig_height: u32,
     },
-    PdfPage {
-        bgra: Vec<u8>,
-        width: u32,
-        height: u32,
-        page_index: usize,
-        total_pages: usize,
+    PdfDocument {
+        page_dimensions: Vec<(f32, f32)>,
+        first_page: Option<PdfPageBitmap>,
     },
     Code {
         lines: Vec<HighlightedLine>,
@@ -53,9 +54,9 @@ pub struct PreviewData {
     pub content: PreviewContent,
 }
 
-const MAX_TEXT_BYTES: usize = 200 * 1024;
+const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_BYTES: u64 = 40 * 1024 * 1024;
-const MAX_IMAGE_DIM: u32 = 1400;
+const MAX_IMAGE_DIM: u32 = 1600;
 
 /// Independently generates a fast, self-contained preview for any file or folder
 /// without relying on Windows Preview Handlers, Microsoft Office, or external PDF apps.
@@ -66,7 +67,7 @@ pub fn generate_preview(path: &Path) -> PreviewData {
 
 pub fn generate_preview_with_cache(
     path: &Path,
-    page_index: usize,
+    doc_gen: u64,
     zoom: f32,
     pdf_cache: &mut Option<PdfSessionCache>,
 ) -> PreviewData {
@@ -107,42 +108,107 @@ pub fn generate_preview_with_cache(
     let kind = FileKind::from_extension(&ext);
 
     if ext != "pdf" {
-        // Free cached PDF memory immediately when viewing any non-PDF file.
         *pdf_cache = None;
     }
 
     let (badge, content) = match ext.as_str() {
+        // Visual Images
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "tif" | "tiff" => {
             decode_image(path, size)
         }
-        "docx" => match preview_docx(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
-            Err(e) => ("DOCX Preview Error".to_string(), PreviewContent::Error(e)),
-        },
-        "odt" => match preview_odt(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
-            Err(e) => ("ODT Preview Error".to_string(), PreviewContent::Error(e)),
-        },
-        "xlsx" => match preview_xlsx(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
-            Err(e) => ("XLSX Preview Error".to_string(), PreviewContent::Error(e)),
-        },
-        "pptx" => match preview_pptx(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
-            Err(e) => ("PPTX Preview Error".to_string(), PreviewContent::Error(e)),
-        },
-        "pdf" => match render_pdf_page(pdf_cache, path, size, page_index, zoom) {
+        // Visual Continuous Scroll PDF
+        "pdf" => match open_pdf_document(pdf_cache, path, size, doc_gen, zoom) {
             Ok((b, c)) => (b, c),
             Err(e) => ("PDF Preview Error".to_string(), PreviewContent::Error(e)),
         },
-        "zip" => match preview_zip_listing(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
-            Err(e) => ("ZIP Preview Error".to_string(), PreviewContent::Error(e)),
+        // Office & Document Formats (100% Independent)
+        "docx" | "docm" => match preview_docx(path) {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Err(e) => ("DOCX Preview Error".to_string(), PreviewContent::Error(e)),
         },
-        _ if kind == FileKind::Code || matches!(ext.as_str(), "md" | "markdown") => {
+        "doc" => match preview_legacy_doc(path) {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Err(e) => ("DOC Preview Error".to_string(), PreviewContent::Error(e)),
+        },
+        "rtf" => match preview_rtf(path) {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Err(e) => ("RTF Preview Error".to_string(), PreviewContent::Error(e)),
+        },
+        "odt" | "ods" | "odp" => match preview_odt(path) {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Err(e) => ("OpenDocument Preview Error".to_string(), PreviewContent::Error(e)),
+        },
+        "xlsx" | "xlsm" => match preview_xlsx(path) {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
+            Err(e) => ("XLSX Preview Error".to_string(), PreviewContent::Error(e)),
+        },
+        "pptx" | "pptm" => match preview_pptx(path) {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Err(e) => ("PPTX Preview Error".to_string(), PreviewContent::Error(e)),
+        },
+        "epub" => match preview_epub(path) {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Err(e) => ("EPUB Preview Error".to_string(), PreviewContent::Error(e)),
+        },
+        // Delimited Tables
+        "csv" => match preview_csv(path, ',') {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
+            Err(e) => ("CSV Preview Error".to_string(), PreviewContent::Error(e)),
+        },
+        "tsv" => match preview_csv(path, '\t') {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
+            Err(e) => ("TSV Preview Error".to_string(), PreviewContent::Error(e)),
+        },
+        // ZIP-based Archives & Windows Packages
+        "zip" | "jar" | "apk" | "whl" | "nupkg" | "msix" | "xpi" => {
+            match preview_zip_listing(path) {
+                Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
+                Err(e) => ("Archive Preview Error".to_string(), PreviewContent::Error(e)),
+            }
+        }
+        // Windows Shortcuts
+        "lnk" => match preview_shortcut(path) {
+            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
+            Err(e) => ("Shortcut Preview Error".to_string(), PreviewContent::Error(e)),
+        },
+        // Audio & Video Metadata Inspector
+        "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "aac" | "wma" | "mp4" | "mkv"
+        | "webm" | "avi" | "mov" | "wmv" | "m4v" => {
+            let (b, t) = preview_media_info(path, &ext, size);
+            (b, PreviewContent::Text { body: t, monospace: true })
+        }
+        // Syntax-Highlighted Code, Configs, Markup & Markdown
+        _ if kind == FileKind::Code
+            || matches!(
+                ext.as_str(),
+                "md" | "markdown"
+                    | "svg"
+                    | "reg"
+                    | "inf"
+                    | "conf"
+                    | "gradle"
+                    | "cmake"
+                    | "gitignore"
+                    | "dockerignore"
+                    | "editorconfig"
+                    | "psm1"
+                    | "psd1"
+                    | "less"
+                    | "jsonl"
+            ) =>
+        {
             read_highlighted_code(path, size, &ext)
         }
-        _ if kind == FileKind::Text => read_text_or_hex(path, size, true),
+        // Plain Text, Logs, Emails, Contacts, Subtitles, URLs
+        _ if kind == FileKind::Text
+            || matches!(
+                ext.as_str(),
+                "eml" | "vcf" | "ics" | "url" | "srt" | "vtt" | "sub" | "tex" | "bib" | "license"
+            ) =>
+        {
+            read_text_or_hex(path, size, true)
+        }
+        // Auto-detect text (UTF-8 / UTF-16LE / UTF-16BE) vs Binary Hex Inspector
         _ => read_text_or_hex(path, size, false),
     };
 
@@ -229,7 +295,6 @@ fn decode_image(path: &Path, size: u64) -> (String, PreviewContent) {
             };
             let rgba_img = resized.to_rgba8();
             let (w, h) = rgba_img.dimensions();
-            // Convert RGBA -> BGRA premultiplied for Direct2D DXGI_FORMAT_B8G8R8A8_UNORM.
             let mut bgra = rgba_img.into_raw();
             for px in bgra.chunks_exact_mut(4) {
                 let r = px[0] as u16;
@@ -326,7 +391,7 @@ fn read_text_or_hex(path: &Path, total_size: u64, expect_text: bool) -> (String,
         );
     }
 
-    // Detect UTF-16LE BOM.
+    // UTF-16LE BOM
     if n >= 2 && buf[0] == 0xFF && buf[1] == 0xFE {
         let u16s: Vec<u16> = buf[2..]
             .chunks_exact(2)
@@ -334,40 +399,86 @@ fn read_text_or_hex(path: &Path, total_size: u64, expect_text: bool) -> (String,
             .collect();
         let mut text = String::from_utf16_lossy(&u16s);
         if total_size as usize > MAX_TEXT_BYTES {
-            text.push_str("\n\n[Showing first 200 KB]");
+            text.push_str("\n\n[Showing first 256 KB]");
         }
         return (
-            "UTF-16 Text".to_string(),
+            "UTF-16 LE Text".to_string(),
             PreviewContent::Text {
                 body: text,
-                monospace: true,
+                monospace: false,
             },
         );
     }
 
-    // Heuristic binary check: NUL byte in first 4 KB.
+    // UTF-16BE BOM
+    if n >= 2 && buf[0] == 0xFE && buf[1] == 0xFF {
+        let u16s: Vec<u16> = buf[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        let mut text = String::from_utf16_lossy(&u16s);
+        if total_size as usize > MAX_TEXT_BYTES {
+            text.push_str("\n\n[Showing first 256 KB]");
+        }
+        return (
+            "UTF-16 BE Text".to_string(),
+            PreviewContent::Text {
+                body: text,
+                monospace: false,
+            },
+        );
+    }
+
     let probe = &buf[..n.min(4096)];
     let has_nul = probe.contains(&0);
 
-    if !has_nul && (expect_text || std::str::from_utf8(probe).is_ok()) {
-        let mut text = String::from_utf8_lossy(&buf).into_owned();
+    // Count non-printable control bytes (excluding \t, \r, \n) to distinguish text from binary.
+    let weird_ctrl = probe
+        .iter()
+        .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\r' | b'\n'))
+        .count();
+    let looks_like_text = !has_nul && (weird_ctrl * 20 <= probe.len());
+
+    if looks_like_text && (expect_text || std::str::from_utf8(probe).is_ok() || weird_ctrl == 0) {
+        let slice = if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            &buf[3..]
+        } else {
+            &buf[..]
+        };
+        let mut text = String::from_utf8_lossy(slice).into_owned();
         let lines = text.lines().count();
         if total_size as usize > MAX_TEXT_BYTES {
-            text.push_str("\n\n[Showing first 200 KB for instant preview]");
+            text.push_str("\n\n[Showing first 256 KB for instant preview]");
         }
-        let badge = format!("Text / Code  •  {lines} lines loaded");
+        let badge = format!("Text Document  •  {lines} lines loaded");
         return (
             badge,
             PreviewContent::Text {
                 body: text,
-                monospace: true,
+                monospace: false,
             },
         );
     }
 
-    // Fallback: clean Hex + ASCII inspector (first 4 KB).
+    // Binary Inspector (with Windows PE 32/64-bit header detection + clean 16-byte Hex + ASCII)
+    let mut header_info = String::new();
+    if n >= 64 && &buf[0..2] == b"MZ" {
+        let pe_off = u32::from_le_bytes([buf[60], buf[61], buf[62], buf[63]]) as usize;
+        if pe_off + 24 < n && &buf[pe_off..pe_off + 4] == b"PE\0\0" {
+            let machine = u16::from_le_bytes([buf[pe_off + 4], buf[pe_off + 5]]);
+            let arch = match machine {
+                0x8664 => "x86_64 (64-bit Windows PE)",
+                0x014C => "x86 (32-bit Windows PE)",
+                0xAA64 => "ARM64 (Windows PE)",
+                _ => "Windows PE Executable",
+            };
+            header_info = format!("Binary Type: {arch}\n\n");
+        }
+    }
+
     let hex_slice = &buf[..n.min(4096)];
-    let mut hex = String::with_capacity(hex_slice.len() * 4);
+    let mut hex = String::with_capacity(header_info.len() + hex_slice.len() * 4);
+    hex.push_str(&header_info);
     for (row, chunk) in hex_slice.chunks(16).enumerate() {
         hex.push_str(&format!("{:08X}  ", row * 16));
         for i in 0..16 {
@@ -392,7 +503,10 @@ fn read_text_or_hex(path: &Path, total_size: u64, expect_text: bool) -> (String,
         hex.push_str("|\n");
     }
     if total_size > 4096 {
-        hex.push_str(&format!("\n[Hex preview of first 4 KB of {}]", format_bytes(total_size)));
+        hex.push_str(&format!(
+            "\n[Hex preview of first 4 KB of {}]",
+            format_bytes(total_size)
+        ));
     }
     (
         "Binary Hex Inspector".to_string(),

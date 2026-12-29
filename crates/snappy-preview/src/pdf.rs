@@ -12,8 +12,17 @@ use crate::engine::PreviewContent;
 const MAX_PDF_BYTES: u64 = 150 * 1024 * 1024;
 const TARGET_MAX_DIM: f32 = 1280.0;
 
+#[derive(Debug, Clone)]
+pub struct PdfPageBitmap {
+    pub doc_gen: u64,
+    pub page_index: usize,
+    pub bgra: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Single-document cache held on the background preview worker thread.
-/// Reuses the parsed PDF across page flips, then frees immediately when another file is selected.
+/// Reuses the parsed PDF across continuous scrolling & page turns, then frees immediately when another file is selected.
 pub struct PdfSessionCache {
     path: PathBuf,
     pdf: Pdf,
@@ -45,13 +54,13 @@ impl PdfSessionCache {
     }
 }
 
-/// Independently renders a single PDF page to a premultiplied BGRA bitmap via pure-Rust `hayro`.
-/// Zero dependency on Adobe Acrobat, Microsoft Edge, or Windows Preview Handlers.
-pub fn render_pdf_page(
+/// Opens a PDF document, reads all page dimensions immediately (<5ms) so continuous vertical
+/// scrolling knows the exact document height, and pre-renders page 0 for instant first-paint.
+pub fn open_pdf_document(
     cache_slot: &mut Option<PdfSessionCache>,
     path: &Path,
     file_size: u64,
-    requested_page: usize,
+    doc_gen: u64,
     zoom: f32,
 ) -> Result<(String, PreviewContent), String> {
     let pdf = PdfSessionCache::load_or_reuse(cache_slot, path, file_size)?;
@@ -61,12 +70,59 @@ pub fn render_pdf_page(
         return Err("PDF contains 0 pages.".to_string());
     }
 
-    let page_index = requested_page.min(total_pages - 1);
+    let page_dimensions: Vec<(f32, f32)> = pages
+        .iter()
+        .map(|p| {
+            let (w, h) = p.render_dimensions();
+            (w.max(1.0), h.max(1.0))
+        })
+        .collect();
+
+    let first_page = rasterize_page_inner(pdf, 0, doc_gen, zoom).ok();
+
+    let badge = format!(
+        "PDF (Visual Scroll Engine)  •  {} page{}",
+        total_pages,
+        if total_pages == 1 { "" } else { "s" }
+    );
+
+    Ok((
+        badge,
+        PreviewContent::PdfDocument {
+            page_dimensions,
+            first_page,
+        },
+    ))
+}
+
+/// Rasterizes any individual PDF page on demand while scrolling through a document.
+pub fn rasterize_pdf_page(
+    cache_slot: &mut Option<PdfSessionCache>,
+    path: &Path,
+    doc_gen: u64,
+    page_index: usize,
+    zoom: f32,
+) -> Result<PdfPageBitmap, String> {
+    let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let pdf = PdfSessionCache::load_or_reuse(cache_slot, path, file_size)?;
+    rasterize_page_inner(pdf, page_index, doc_gen, zoom)
+}
+
+fn rasterize_page_inner(
+    pdf: &Pdf,
+    page_index: usize,
+    doc_gen: u64,
+    zoom: f32,
+) -> Result<PdfPageBitmap, String> {
+    let pages = pdf.pages();
+    if page_index >= pages.len() {
+        return Err("PDF page index out of bounds.".to_string());
+    }
     let page = &pages[page_index];
     let (pw, ph) = page.render_dimensions();
     let max_side = pw.max(ph).max(1.0);
     let target_dim = (TARGET_MAX_DIM * zoom.clamp(1.0, 1.8)).min(2200.0);
-    let scale = (target_dim / max_side).clamp(0.4, 2.5);
+    let scale = (target_dim / max_side).clamp(0.45, 2.5);
 
     let pixmap = catch_unwind(AssertUnwindSafe(|| {
         let render_cache = RenderCache::new();
@@ -94,26 +150,17 @@ pub fn render_pdf_page(
     // `vello_cpu::Pixmap` is premultiplied RGBA8; swap R <-> B for Direct2D BGRA8 premultiplied.
     let mut bgra = vec![0u8; rgba.len()];
     for (src, dst) in rgba.chunks_exact(4).zip(bgra.chunks_exact_mut(4)) {
-        dst[0] = src[2]; // B
-        dst[1] = src[1]; // G
-        dst[2] = src[0]; // R
-        dst[3] = src[3]; // A
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = src[3];
     }
 
-    let badge = format!(
-        "PDF (Native Visual Engine)  •  Page {} of {}",
-        page_index + 1,
-        total_pages
-    );
-
-    Ok((
-        badge,
-        PreviewContent::PdfPage {
-            bgra,
-            width: w,
-            height: h,
-            page_index,
-            total_pages,
-        },
-    ))
+    Ok(PdfPageBitmap {
+        doc_gen,
+        page_index,
+        bgra,
+        width: w,
+        height: h,
+    })
 }

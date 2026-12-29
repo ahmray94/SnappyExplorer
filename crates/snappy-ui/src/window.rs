@@ -423,6 +423,7 @@ unsafe extern "system" fn wnd_proc(
                         ctrl.state.config.save();
                     }
                     DragMode::Scrollbar(_)
+                    | DragMode::PreviewScrollbar
                     | DragMode::PreviewPan { .. }
                     | DragMode::FileDragPending { .. }
                     | DragMode::None => {}
@@ -471,18 +472,17 @@ unsafe extern "system" fn wnd_proc(
             if layout.preview_panel.w > 0.0 && layout.preview_panel.contains(mx, my) {
                 if key_down(VK_CONTROL.0) {
                     ctrl.state.adjust_preview_zoom(delta * 0.2);
+                } else if key_down(VK_SHIFT.0) && ctrl.state.preview_zoom > 1.01 {
+                    ctrl.state.preview_pan_x += delta * 64.0;
                 } else {
                     let is_pdf = ctrl.state.preview_data.as_ref().is_some_and(|p| {
-                        matches!(p.content, snappy_preview::PreviewContent::PdfPage { .. })
+                        matches!(p.content, snappy_preview::PreviewContent::PdfDocument { .. })
                     });
-                    if is_pdf && ctrl.state.preview_zoom <= 1.05 {
-                        if delta < 0.0 {
-                            ctrl.state.preview_step_pdf_page(1);
-                        } else if delta > 0.0 {
-                            ctrl.state.preview_step_pdf_page(-1);
-                        }
-                    } else if is_pdf {
-                        ctrl.state.preview_pan_y += delta * 60.0;
+                    if is_pdf {
+                        let canvas_h = (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0);
+                        let max_scroll = (ctrl.state.preview_pdf_total_h - canvas_h).max(0.0);
+                        ctrl.state.preview_scroll_y =
+                            (ctrl.state.preview_scroll_y - delta * 96.0).clamp(0.0, max_scroll);
                     } else {
                         ctrl.state.preview_scroll_y =
                             (ctrl.state.preview_scroll_y - delta * 64.0).max(0.0);
@@ -675,9 +675,26 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
             ctrl.state.config.preview_width = (ctrl.state.width - x).clamp(240.0, 680.0);
             return;
         }
+        DragMode::PreviewScrollbar => {
+            let canvas_h = (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0);
+            let max_scroll = (ctrl.state.preview_pdf_total_h - canvas_h).max(0.0);
+            let pct = ((y - layout.preview_body.y) / canvas_h).clamp(0.0, 1.0);
+            ctrl.state.preview_scroll_y = pct * max_scroll;
+            return;
+        }
         DragMode::PreviewPan { last_x, last_y } => {
             ctrl.state.preview_pan_x += x - last_x;
-            ctrl.state.preview_pan_y += y - last_y;
+            let is_pdf = ctrl.state.preview_data.as_ref().is_some_and(|p| {
+                matches!(p.content, snappy_preview::PreviewContent::PdfDocument { .. })
+            });
+            if is_pdf {
+                let canvas_h = (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0);
+                let max_scroll = (ctrl.state.preview_pdf_total_h - canvas_h).max(0.0);
+                ctrl.state.preview_scroll_y =
+                    (ctrl.state.preview_scroll_y - (y - last_y)).clamp(0.0, max_scroll);
+            } else {
+                ctrl.state.preview_pan_y += y - last_y;
+            }
             ctrl.state.drag_mode = DragMode::PreviewPan { last_x: x, last_y: y };
             return;
         }
@@ -904,12 +921,12 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         return;
     }
 
-    // Preview Panel controls (PDF pager + Zoom + Pan drag)
+    // Preview Panel controls (PDF scroll/pager + Zoom + Pan drag)
     if layout.preview_panel.w > 0.0 && layout.preview_panel.contains(x, y) {
         let is_zoomable = ctrl.state.preview_data.as_ref().is_some_and(|p| {
             matches!(
                 p.content,
-                snappy_preview::PreviewContent::PdfPage { .. }
+                snappy_preview::PreviewContent::PdfDocument { .. }
                     | snappy_preview::PreviewContent::Image { .. }
             )
         });
@@ -929,18 +946,33 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
             let is_multipage_pdf = ctrl.state.preview_data.as_ref().is_some_and(|p| {
                 matches!(
                     p.content,
-                    snappy_preview::PreviewContent::PdfPage { total_pages, .. } if total_pages > 1
+                    snappy_preview::PreviewContent::PdfDocument { ref page_dimensions, .. }
+                        if page_dimensions.len() > 1
                 )
             });
+            let canvas_h = (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0);
             if is_multipage_pdf {
                 if layout.pdf_prev_btn.contains(x, y) {
-                    ctrl.state.preview_step_pdf_page(-1);
+                    ctrl.state
+                        .preview_step_pdf_page(-1, layout.preview_body.w, canvas_h);
                     return;
                 }
                 if layout.pdf_next_btn.contains(x, y) {
-                    ctrl.state.preview_step_pdf_page(1);
+                    ctrl.state
+                        .preview_step_pdf_page(1, layout.preview_body.w, canvas_h);
                     return;
                 }
+            }
+            // Preview scrollbar dragging on right edge of PDF canvas
+            if x >= layout.preview_body.right() - 14.0
+                && y >= layout.preview_body.y
+                && y <= layout.pdf_pager_bar.y
+                && ctrl.state.preview_pdf_total_h > canvas_h
+            {
+                ctrl.state.drag_mode = DragMode::PreviewScrollbar;
+                unsafe { SetCapture(hwnd) };
+                handle_mouse_move(ctrl, x, y);
+                return;
             }
             if layout.preview_body.contains(x, y)
                 && !layout.pdf_pager_bar.contains(x, y)
@@ -1870,11 +1902,17 @@ fn handle_char(ctrl: &mut WindowController, ch: char) -> bool {
     }
 
     if ch == '[' {
-        ctrl.state.preview_step_pdf_page(-1);
+        let layout = ctrl.state.compute_layout();
+        let canvas_h = (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0);
+        ctrl.state
+            .preview_step_pdf_page(-1, layout.preview_body.w, canvas_h);
         return true;
     }
     if ch == ']' {
-        ctrl.state.preview_step_pdf_page(1);
+        let layout = ctrl.state.compute_layout();
+        let canvas_h = (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0);
+        ctrl.state
+            .preview_step_pdf_page(1, layout.preview_body.w, canvas_h);
         return true;
     }
 

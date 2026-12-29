@@ -17,26 +17,35 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
         d2d.upload_thumbnail(thumb.path, thumb.width, thumb.height, &thumb.bgra);
     }
 
-    // Ensure GPU preview bitmap is uploaded if current preview is an image or rendered PDF page.
+    // Upload any newly rasterized PDF pages into the bounded GPU PDF page cache.
+    if state.pdf_clear_gpu_cache {
+        d2d.clear_all_pdf_pages();
+        state.pdf_clear_gpu_cache = false;
+    } else {
+        d2d.clear_pdf_pages_except(state.preview_gen);
+    }
+    for page_bmp in state.pdf_pages_ready.drain(..) {
+        if page_bmp.doc_gen == state.preview_gen {
+            d2d.upload_pdf_page(
+                page_bmp.doc_gen,
+                page_bmp.page_index,
+                page_bmp.width,
+                page_bmp.height,
+                &page_bmp.bgra,
+            );
+        }
+    }
+
+    // Ensure GPU preview bitmap is uploaded if current preview is an image.
     if let Some(preview) = &state.preview_data {
-        match &preview.content {
-            PreviewContent::Image {
-                rgba,
-                width,
-                height,
-                ..
-            } => {
-                d2d.upload_preview_bitmap(state.preview_gen, *width, *height, rgba);
-            }
-            PreviewContent::PdfPage {
-                bgra,
-                width,
-                height,
-                ..
-            } => {
-                d2d.upload_preview_bitmap(state.preview_gen, *width, *height, bgra);
-            }
-            _ => {}
+        if let PreviewContent::Image {
+            rgba,
+            width,
+            height,
+            ..
+        } = &preview.content
+        {
+            d2d.upload_preview_bitmap(state.preview_gen, *width, *height, rgba);
         }
     }
 
@@ -47,8 +56,10 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
     let pal = state.palette;
     d2d.sync_syntax_palette(&pal);
 
-    // Collect visible Grid image thumbnails that need async decoding.
+    // Collect visible Grid image thumbnails & PDF pages that need async decoding/rasterization.
     let mut thumbs_to_request: Vec<(PathBuf, String)> = Vec::new();
+    let mut pdf_pages_to_request: Vec<usize> = Vec::new();
+    let mut observed_pdf_page: Option<(usize, f32)> = None;
 
     unsafe {
         rt.BeginDraw();
@@ -88,7 +99,13 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
     }
 
     if layout.preview_panel.w > 0.0 {
-        draw_preview_panel(d2d, state, layout);
+        draw_preview_panel(
+            d2d,
+            state,
+            layout,
+            &mut pdf_pages_to_request,
+            &mut observed_pdf_page,
+        );
     }
     draw_status_bar(d2d, state, layout);
 
@@ -126,6 +143,13 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
 
     for (path, ext) in thumbs_to_request {
         state.request_thumbnail_if_needed(&path, &ext);
+    }
+    if let Some((cur_page, total_h)) = observed_pdf_page {
+        state.preview_pdf_page = cur_page;
+        state.preview_pdf_total_h = total_h;
+    }
+    for page_idx in pdf_pages_to_request {
+        state.request_pdf_page_if_needed(page_idx);
     }
 
     if end_res.is_err() {
@@ -1059,7 +1083,13 @@ fn draw_col_header(
     d2d.draw_text(&text, text_rect, fmt, color);
 }
 
-fn draw_preview_panel(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
+fn draw_preview_panel(
+    d2d: &D2dContext,
+    state: &AppState,
+    layout: &UiLayout,
+    pdf_pages_to_request: &mut Vec<usize>,
+    observed_pdf_page: &mut Option<(usize, f32)>,
+) {
     let pal = state.palette;
     d2d.fill_rect(layout.preview_panel, pal.preview_bg);
     d2d.draw_line(
@@ -1150,17 +1180,21 @@ fn draw_preview_panel(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             }
             if let Some((gen, bmp)) = &d2d.preview_bitmap {
                 if *gen == state.preview_gen {
-                    let pad = 16.0;
+                    let pad = 12.0;
                     let max_w = (canvas.w - pad * 2.0).max(32.0);
-                    let max_h = (canvas.h - pad * 2.0).max(32.0);
                     let iw = (*width).max(1) as f32;
                     let ih = (*height).max(1) as f32;
-                    let base_scale = (max_w / iw).min(max_h / ih).min(1.0);
+                    // Default Fit-to-Width for large images without upscaling tiny icons.
+                    let base_scale = (max_w / iw).min(1.0);
                     let scale = base_scale * state.preview_zoom;
                     let dw = iw * scale;
                     let dh = ih * scale;
                     let dx = canvas.x + (canvas.w - dw) * 0.5 + state.preview_pan_x;
-                    let dy = canvas.y + (canvas.h - dh) * 0.5 + state.preview_pan_y;
+                    let dy = if dh <= canvas.h - pad * 2.0 {
+                        canvas.y + (canvas.h - dh) * 0.5 + state.preview_pan_y
+                    } else {
+                        canvas.y + pad - state.preview_scroll_y + state.preview_pan_y
+                    };
 
                     let frame = RectF::new(dx - 2.0, dy - 2.0, dw + 4.0, dh + 4.0);
                     d2d.fill_rounded(frame, 6.0, pal.input_bg);
@@ -1173,12 +1207,8 @@ fn draw_preview_panel(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             }
             draw_preview_bottom_bar(d2d, state, layout, None);
         }
-        PreviewContent::PdfPage {
-            width,
-            height,
-            page_index,
-            total_pages,
-            ..
+        PreviewContent::PdfDocument {
+            page_dimensions, ..
         } => {
             let canvas = RectF::new(
                 layout.preview_body.x,
@@ -1186,36 +1216,90 @@ fn draw_preview_panel(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                 layout.preview_body.w,
                 (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0),
             );
+            let total_pages = page_dimensions.len();
+            let (rects, total_h) =
+                AppState::pdf_page_rects(page_dimensions, canvas.w, state.preview_zoom);
+            let max_scroll = (total_h - canvas.h).max(0.0);
+            let scroll_y = state.preview_scroll_y.clamp(0.0, max_scroll);
+            let view_mid = scroll_y + canvas.h * 0.35;
+
+            let mut cur_page = 0usize;
+            let mut last_visible_page = 0usize;
+
             let clip = to_d2d_rect(canvas);
             unsafe {
                 rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             }
-            if let Some((gen, bmp)) = &d2d.preview_bitmap {
-                if *gen == state.preview_gen {
-                    let pad = 14.0;
-                    let max_w = (canvas.w - pad * 2.0).max(32.0);
-                    let max_h = (canvas.h - pad * 2.0).max(32.0);
-                    let iw = (*width).max(1) as f32;
-                    let ih = (*height).max(1) as f32;
-                    let base_scale = (max_w / iw).min(max_h / ih);
-                    let scale = base_scale * state.preview_zoom;
-                    let dw = iw * scale;
-                    let dh = ih * scale;
-                    let dx = canvas.x + (canvas.w - dw) * 0.5 + state.preview_pan_x;
-                    let dy = canvas.y + (canvas.h - dh) * 0.5 + state.preview_pan_y;
 
-                    let shadow = RectF::new(dx + 2.0, dy + 3.0, dw, dh);
-                    d2d.fill_rounded(shadow, 4.0, [0.0, 0.0, 0.0, 0.28]);
-                    let page_rect = RectF::new(dx, dy, dw, dh);
-                    d2d.fill_rect(page_rect, [1.0, 1.0, 1.0, 1.0]);
-                    d2d.draw_bitmap(bmp, page_rect);
-                    d2d.stroke_rounded(page_rect, 2.0, 1.0, pal.border_subtle);
+            for (page_idx, &(y_top, dw, dh)) in rects.iter().enumerate() {
+                let y_bot = y_top + dh;
+                if y_top <= view_mid {
+                    cur_page = page_idx;
                 }
+                if y_bot < scroll_y - 20.0 || y_top > scroll_y + canvas.h + 20.0 {
+                    continue;
+                }
+                last_visible_page = page_idx;
+
+                let dx = if dw <= canvas.w - 22.0 {
+                    canvas.x + (canvas.w - 10.0 - dw) * 0.5
+                } else {
+                    canvas.x + 12.0 + state.preview_pan_x
+                };
+                let dy = canvas.y + y_top - scroll_y;
+                let page_rect = RectF::new(dx, dy, dw, dh);
+
+                // Clean white paper page elevation shadow
+                d2d.fill_rounded(
+                    RectF::new(dx + 2.0, dy + 3.0, dw, dh),
+                    4.0,
+                    [0.0, 0.0, 0.0, 0.26],
+                );
+                d2d.fill_rect(page_rect, [1.0, 1.0, 1.0, 1.0]);
+
+                if let Some(bmp) = d2d.get_pdf_page(state.preview_gen, page_idx) {
+                    d2d.draw_bitmap(bmp, page_rect);
+                } else {
+                    pdf_pages_to_request.push(page_idx);
+                    let ph_txt = format!("Rendering page {}…", page_idx + 1);
+                    d2d.draw_text(
+                        &ph_txt,
+                        page_rect,
+                        &d2d.font_ui_center,
+                        [0.35, 0.38, 0.44, 1.0],
+                    );
+                }
+
+                d2d.stroke_rounded(page_rect, 2.0, 1.0, pal.border_subtle);
             }
+
+            // Prefetch 1 page ahead smoothly while reading.
+            if last_visible_page + 1 < total_pages
+                && d2d.get_pdf_page(state.preview_gen, last_visible_page + 1).is_none()
+            {
+                pdf_pages_to_request.push(last_visible_page + 1);
+            }
+
+            // Sleek Preview Scrollbar Thumb
+            if total_h > canvas.h {
+                let track_x = canvas.right() - 8.0;
+                let ratio = (canvas.h / total_h).clamp(0.05, 1.0);
+                let thumb_h = (canvas.h * ratio).max(28.0);
+                let pct = (scroll_y / max_scroll.max(1.0)).clamp(0.0, 1.0);
+                let thumb_y = canvas.y + pct * (canvas.h - thumb_h);
+                d2d.fill_rounded(
+                    RectF::new(track_x, thumb_y, 5.5, thumb_h),
+                    2.75,
+                    pal.scrollbar_thumb,
+                );
+            }
+
             unsafe {
                 rt.PopAxisAlignedClip();
             }
-            draw_preview_bottom_bar(d2d, state, layout, Some((*page_index, *total_pages)));
+
+            *observed_pdf_page = Some((cur_page, total_h));
+            draw_preview_bottom_bar(d2d, state, layout, Some((cur_page, total_pages)));
         }
         PreviewContent::Code { lines, .. } => {
             let clip = to_d2d_rect(layout.preview_body);
@@ -1344,9 +1428,13 @@ fn draw_preview_bottom_bar(
         );
     }
 
-    // Zoom controls (−  100%  +)
+    // Zoom controls (−  Fit / 100%  +)
     draw_pager_btn(d2d, state, layout.pdf_zoom_out_btn, "−", state.preview_zoom > 0.51);
-    let pct = format!("{}%", (state.preview_zoom * 100.0).round() as i32);
+    let pct = if (state.preview_zoom - 1.0).abs() < 0.02 {
+        "Fit".to_string()
+    } else {
+        format!("{}%", (state.preview_zoom * 100.0).round() as i32)
+    };
     draw_pager_btn(d2d, state, layout.pdf_zoom_reset_btn, &pct, true);
     draw_pager_btn(d2d, state, layout.pdf_zoom_in_btn, "+", state.preview_zoom < 2.99);
 }
