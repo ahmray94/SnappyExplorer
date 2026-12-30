@@ -6,14 +6,14 @@ use std::time::Instant;
 use snappy_core::{format_bytes, FileKind};
 
 use crate::extra::{
-    preview_csv, preview_epub, preview_legacy_doc, preview_media_info, preview_rtf,
-    preview_shortcut,
+    preview_epub, preview_legacy_doc, preview_media_info, preview_rtf, preview_shortcut,
 };
 use crate::highlight::{highlight_source, language_label, HighlightedLine};
 use crate::office::{
-    preview_docx, preview_odt, preview_pptx, preview_xlsx, preview_zip_listing,
+    preview_docx, preview_odt, preview_pptx, preview_xlsx_table, preview_zip_listing,
 };
 use crate::pdf::{open_pdf_document, PdfPageBitmap, PdfSessionCache};
+use crate::rich::{parse_csv_table, parse_delimited_text, parse_markdown_blocks, rasterize_svg_bytes, MdBlock};
 
 #[derive(Debug, Clone)]
 pub struct PreviewMeta {
@@ -45,7 +45,50 @@ pub enum PreviewContent {
         body: String,
         monospace: bool,
     },
+    Table {
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+        sheet_note: String,
+    },
+    Markdown {
+        blocks: Vec<MdBlock>,
+    },
     Error(String),
+}
+
+impl PreviewContent {
+    /// Extracts clean copyable plain text for the preview panel's Copy button.
+    pub fn plain_text_for_copy(&self) -> Option<String> {
+        match self {
+            Self::Text { body, .. } => Some(body.clone()),
+            Self::Code { lines, .. } => {
+                Some(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"))
+            }
+            Self::Markdown { blocks } => {
+                let mut out = Vec::with_capacity(blocks.len());
+                for b in blocks {
+                    match b {
+                        MdBlock::Heading { text, .. }
+                        | MdBlock::Paragraph(text)
+                        | MdBlock::CodeBlock(text)
+                        | MdBlock::Quote(text) => out.push(text.clone()),
+                        MdBlock::Bullet(text) => out.push(format!("• {text}")),
+                        MdBlock::Divider => out.push("---".to_string()),
+                    }
+                }
+                Some(out.join("\n"))
+            }
+            Self::Table { headers, rows, .. } => {
+                let mut out = Vec::with_capacity(rows.len() + 1);
+                out.push(headers.join("\t"));
+                for r in rows {
+                    out.push(r.join("\t"));
+                }
+                Some(out.join("\n"))
+            }
+            Self::Image { .. } | Self::PdfDocument { .. } | Self::Error(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -144,8 +187,8 @@ pub fn generate_preview_with_cache(
             Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
             Err(e) => ("OpenDocument Preview Error".to_string(), PreviewContent::Error(e)),
         },
-        "xlsx" | "xlsm" => match preview_xlsx(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
+        "xlsx" | "xlsm" => match preview_xlsx_table(path) {
+            Ok((b, c)) => (b, c),
             Err(e) => ("XLSX Preview Error".to_string(), PreviewContent::Error(e)),
         },
         "pptx" | "pptm" => match preview_pptx(path) {
@@ -156,15 +199,45 @@ pub fn generate_preview_with_cache(
             Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
             Err(e) => ("EPUB Preview Error".to_string(), PreviewContent::Error(e)),
         },
-        // Delimited Tables
-        "csv" => match preview_csv(path, ',') {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
+        // Delimited Tables (Sticky-header structured view)
+        "csv" => match parse_csv_table(path, ',') {
+            Ok((b, c)) => (b, c),
             Err(e) => ("CSV Preview Error".to_string(), PreviewContent::Error(e)),
         },
-        "tsv" => match preview_csv(path, '\t') {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
+        "tsv" => match parse_csv_table(path, '\t') {
+            Ok((b, c)) => (b, c),
             Err(e) => ("TSV Preview Error".to_string(), PreviewContent::Error(e)),
         },
+        // Native Geometric SVG (falls back gracefully to syntax-highlighted XML)
+        "svg" => {
+            if let Ok(bytes) = std::fs::read(path) {
+                if bytes.len() <= 2 * 1024 * 1024 {
+                    if let Some(svg_preview) = rasterize_svg_bytes(&bytes) {
+                        svg_preview
+                    } else {
+                        read_highlighted_code(path, size, &ext)
+                    }
+                } else {
+                    read_highlighted_code(path, size, &ext)
+                }
+            } else {
+                read_highlighted_code(path, size, &ext)
+            }
+        }
+        // Formatted Markdown Reader
+        "md" | "markdown" => {
+            if let Ok(raw) = std::fs::read(path) {
+                let slice = &raw[..raw.len().min(MAX_TEXT_BYTES)];
+                let text = String::from_utf8_lossy(slice);
+                let blocks = parse_markdown_blocks(&text);
+                (
+                    format!("Markdown Document  •  {} blocks", blocks.len()),
+                    PreviewContent::Markdown { blocks },
+                )
+            } else {
+                read_text_or_hex(path, size, true)
+            }
+        }
         // ZIP-based Archives & Windows Packages
         "zip" | "jar" | "apk" | "whl" | "nupkg" | "msix" | "xpi" => {
             match preview_zip_listing(path) {
@@ -346,6 +419,30 @@ fn preview_virtual_archive_entry(path: &Path, started: Instant) -> PreviewData {
                 PreviewContent::Error(format!("Unable to decode image from archive: {e}")),
             ),
         }
+    } else if ext == "svg" {
+        if let Some(svg_res) = rasterize_svg_bytes(&bytes) {
+            svg_res
+        } else {
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT_BYTES)]);
+            let lines = highlight_source(&text, &ext);
+            (
+                format!("SVG XML (In-Archive)  •  {} lines", lines.len()),
+                PreviewContent::Code {
+                    lines,
+                    language: "XML".to_string(),
+                },
+            )
+        }
+    } else if ext == "md" || ext == "markdown" {
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT_BYTES)]);
+        let blocks = parse_markdown_blocks(&text);
+        (
+            format!("Markdown (In-Archive)  •  {} blocks", blocks.len()),
+            PreviewContent::Markdown { blocks },
+        )
+    } else if ext == "csv" || ext == "tsv" {
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT_BYTES)]);
+        parse_delimited_text(&text, if ext == "tsv" { '\t' } else { ',' }, if ext == "tsv" { "TSV" } else { "CSV" })
     } else if kind == FileKind::Code
         || matches!(ext.as_str(), "md" | "markdown" | "svg" | "reg" | "conf" | "jsonl")
     {

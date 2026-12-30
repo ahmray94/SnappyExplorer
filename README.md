@@ -2,7 +2,14 @@
 
 An ultra-fast, ultra-low-resource, zero-clutter Windows 11 File Explorer alternative written in **Rust** with a native **Win32 + Direct2D / DirectWrite** GPU-accelerated interface.
 
-## Highlights (v1.0.0)
+## Highlights (v1.1.0)
+- **v1.1.0 Daily-Driver QoL Upgrades:**
+  - **Smart `F2` Rename & Full Input Editing:** Pre-selects only the filename stem (`report` in `report.pdf`, leaving extensions intact), plus full UTF-8 caret navigation (`Left`/`Right`/`Home`/`End`), `Shift` selection, `Delete`, `Ctrl+A`, and `Ctrl+V` across Address Bar, Rename, Filter, Search, and Preview Find.
+  - **Marquee Box Selection & Type-Ahead Quick Jump:** Drag empty space in Details or Grid view to rubber-band select multiple files; start typing letters directly in the file list to jump immediately.
+  - **Pinned Sidebar Folders, Middle-Click Tabs & Recent Folders (`Ctrl+P`):** Pin/unpin favorite folders right in the sidebar, middle-click folders/breadcrumbs/drives to open in new tabs, right-click tabs for *Duplicate* / *Close Other Tabs*, and fuzzy-jump recent folders with `Ctrl+P`.
+  - **Unified Async Transfers & Background Archives:** `Ctrl+V` paste now routes through the non-blocking `snappy-transfer` queue (Pause, Throttle, Conflict prompt, BLAKE3, Undo). Archive extract/compress runs on a dedicated background `ArchiveWorker`, and you can **drag files straight out of open `.zip`/`.tar.gz` tabs** to extract them.
+  - **Rich Preview Panel QoL:** Structured sticky-header **Table View** for `.csv`/`.tsv`/`.xlsx`, formatted **Markdown Reader** (headings, bullets, quote bars, code blocks), pure-Rust **native SVG preview**, **Copy Preview Text**, **Find in Preview**, **90° GPU Rotate (`R`)**, and **Fit-to-Width / Fit-to-Page** toggle.
+  - **Settings Modal (`Ctrl+,`), Shortcuts Cheatsheet (`F1` / `?`), Window State & Single-Instance Tabs:** Live UI/Preview font scaling (`90%–130%`), toggle all preferences in one clean dialog, remember monitor position & maximized state, forward new folder launches as tabs into your open window, and **clickable `[Undo]` toast pills**.
 - **Tiny & Fast:** Single standalone executable, < 20 MB idle RAM, GPU-rendered virtualized file list, `FindFirstFileExW` (`FIND_FIRST_EX_LARGE_FETCH`) background directory scanner.
 - **100% Independent Built-In Preview Panel** (wide-expandable across most of the window): Zero reliance on Windows Preview Handlers, Microsoft Office, Adobe Acrobat, or Edge/WebView2:
   - **Continuous Scrollable Fit-to-Width PDF Viewer** (`hayro` pure-Rust SIMD rasterizer) with on-demand bounded page caching, zoom/pan (`Ctrl + Wheel`), and live page indicator.

@@ -115,7 +115,9 @@ pub fn copy_files_to_clipboard(hwnd: HWND, paths: &[PathBuf], is_cut: bool) -> R
     Ok(())
 }
 
-pub fn paste_files_from_clipboard(hwnd: HWND, target_dir: &Path) -> Result<usize, String> {
+/// Reads file paths and move/copy intent (`CF_HDROP` + `Preferred DropEffect`) from the
+/// Windows Clipboard without performing any blocking Shell transfer.
+pub fn read_clipboard_files(hwnd: HWND) -> Result<(Vec<PathBuf>, bool), String> {
     let mut paths = Vec::new();
     let mut is_move = false;
 
@@ -153,6 +155,36 @@ pub fn paste_files_from_clipboard(hwnd: HWND, target_dir: &Path) -> Result<usize
         let _ = CloseClipboard();
     }
 
+    Ok((paths, is_move))
+}
+
+/// Safely reads Unicode text (`CF_UNICODETEXT`) from the Windows Clipboard for inline inputs.
+pub fn read_clipboard_text(hwnd: HWND) -> Option<String> {
+    unsafe {
+        OpenClipboard(hwnd).ok()?;
+        let res = (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+            let ptr = GlobalLock(HGLOBAL(handle.0)) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            const MAX_CHARS: usize = 65_536;
+            while len < MAX_CHARS && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let text = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(HGLOBAL(handle.0));
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        res
+    }
+}
+
+pub fn paste_files_from_clipboard(hwnd: HWND, target_dir: &Path) -> Result<usize, String> {
+    let (paths, is_move) = read_clipboard_files(hwnd)?;
     if paths.is_empty() {
         return Ok(0);
     }

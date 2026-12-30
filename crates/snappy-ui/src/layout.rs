@@ -255,11 +255,13 @@ pub struct UiLayout {
     pub btn_view_toggle: RectF,
     pub btn_dual_toggle: RectF,
     pub btn_preview_toggle: RectF,
+    pub btn_settings: RectF,
     pub btn_theme_toggle: RectF,
 
     pub sidebar: RectF,
     pub sidebar_splitter: RectF,
     pub place_rects: Vec<RectF>,
+    pub pinned_rects: Vec<RectF>,
     pub drive_rects: Vec<RectF>,
 
     pub panes_region: RectF,
@@ -270,10 +272,15 @@ pub struct UiLayout {
     pub preview_splitter: RectF,
     pub preview_panel: RectF,
     pub preview_header: RectF,
+    pub preview_copy_btn: RectF,
+    pub preview_find_btn: RectF,
+    pub preview_find_bar: RectF,
     pub preview_body: RectF,
     pub pdf_pager_bar: RectF,
     pub pdf_prev_btn: RectF,
     pub pdf_next_btn: RectF,
+    pub pdf_rotate_btn: RectF,
+    pub pdf_fit_btn: RectF,
     pub pdf_zoom_out_btn: RectF,
     pub pdf_zoom_reset_btn: RectF,
     pub pdf_zoom_in_btn: RectF,
@@ -291,6 +298,7 @@ impl UiLayout {
         tab_count: usize,
         crumb_labels: &[String],
         place_count: usize,
+        pinned_count: usize,
         drive_count: usize,
         show_sidebar: bool,
         sidebar_width: f32,
@@ -336,9 +344,10 @@ impl UiLayout {
         let btn_up = RectF::new(106.0, by, 28.0, 28.0);
         let btn_refresh = RectF::new(138.0, by, 28.0, 28.0);
 
-        // Right-side clean utility buttons (Theme, Preview, Split, Grid/List, New Folder, Filter)
+        // Right-side clean utility buttons (Theme, Settings, Preview, Split, Grid/List, New Folder, Filter)
         let btn_theme_toggle = RectF::new(w - 38.0, by, 28.0, 28.0);
-        let btn_preview_toggle = RectF::new(btn_theme_toggle.x - 74.0, by, 68.0, 28.0);
+        let btn_settings = RectF::new(btn_theme_toggle.x - 32.0, by, 28.0, 28.0);
+        let btn_preview_toggle = RectF::new(btn_settings.x - 74.0, by, 68.0, 28.0);
         let btn_dual_toggle = RectF::new(btn_preview_toggle.x - 56.0, by, 50.0, 28.0);
         let btn_view_toggle = RectF::new(btn_dual_toggle.x - 54.0, by, 48.0, 28.0);
         let btn_new_folder = RectF::new(btn_view_toggle.x - 34.0, by, 28.0, 28.0);
@@ -385,6 +394,7 @@ impl UiLayout {
         };
 
         let mut place_rects = Vec::new();
+        let mut pinned_rects = Vec::new();
         let mut drive_rects = Vec::new();
         if show_sidebar {
             place_rects.reserve(place_count);
@@ -392,6 +402,15 @@ impl UiLayout {
             for _ in 0..place_count {
                 place_rects.push(RectF::new(8.0, sy, sb_w - 16.0, SIDEBAR_ITEM_H));
                 sy += SIDEBAR_ITEM_H + 2.0;
+            }
+
+            if pinned_count > 0 {
+                sy += 24.0;
+                pinned_rects.reserve(pinned_count);
+                for _ in 0..pinned_count {
+                    pinned_rects.push(RectF::new(8.0, sy, sb_w - 16.0, SIDEBAR_ITEM_H));
+                    sy += SIDEBAR_ITEM_H + 2.0;
+                }
             }
 
             sy += 28.0;
@@ -464,6 +483,21 @@ impl UiLayout {
         } else {
             RectF::default()
         };
+        let preview_copy_btn = if eff_preview_w > 0.0 {
+            RectF::new(preview_header.right() - 56.0, preview_header.y + 8.0, 44.0, 22.0)
+        } else {
+            RectF::default()
+        };
+        let preview_find_btn = if eff_preview_w > 0.0 {
+            RectF::new(preview_copy_btn.x - 46.0, preview_header.y + 8.0, 42.0, 22.0)
+        } else {
+            RectF::default()
+        };
+        let preview_find_bar = if eff_preview_w > 0.0 {
+            RectF::new(preview_panel.x, preview_panel.y + 60.0, preview_panel.w, 34.0)
+        } else {
+            RectF::default()
+        };
         let preview_body = if eff_preview_w > 0.0 {
             RectF::new(
                 preview_panel.x,
@@ -485,27 +519,37 @@ impl UiLayout {
             RectF::default()
         };
         let pdf_prev_btn = if eff_preview_w > 0.0 {
-            RectF::new(pdf_pager_bar.x + 10.0, pdf_pager_bar.y + 7.0, 52.0, 26.0)
+            RectF::new(pdf_pager_bar.x + 8.0, pdf_pager_bar.y + 7.0, 46.0, 26.0)
         } else {
             RectF::default()
         };
         let pdf_next_btn = if eff_preview_w > 0.0 {
-            RectF::new(pdf_prev_btn.right() + 74.0, pdf_pager_bar.y + 7.0, 52.0, 26.0)
+            RectF::new(pdf_prev_btn.right() + 58.0, pdf_pager_bar.y + 7.0, 46.0, 26.0)
         } else {
             RectF::default()
         };
         let pdf_zoom_in_btn = if eff_preview_w > 0.0 {
-            RectF::new(pdf_pager_bar.right() - 34.0, pdf_pager_bar.y + 7.0, 24.0, 26.0)
+            RectF::new(pdf_pager_bar.right() - 32.0, pdf_pager_bar.y + 7.0, 24.0, 26.0)
         } else {
             RectF::default()
         };
         let pdf_zoom_reset_btn = if eff_preview_w > 0.0 {
-            RectF::new(pdf_zoom_in_btn.x - 46.0, pdf_pager_bar.y + 7.0, 42.0, 26.0)
+            RectF::new(pdf_zoom_in_btn.x - 42.0, pdf_pager_bar.y + 7.0, 38.0, 26.0)
         } else {
             RectF::default()
         };
         let pdf_zoom_out_btn = if eff_preview_w > 0.0 {
             RectF::new(pdf_zoom_reset_btn.x - 28.0, pdf_pager_bar.y + 7.0, 24.0, 26.0)
+        } else {
+            RectF::default()
+        };
+        let pdf_fit_btn = if eff_preview_w > 0.0 {
+            RectF::new(pdf_zoom_out_btn.x - 42.0, pdf_pager_bar.y + 7.0, 38.0, 26.0)
+        } else {
+            RectF::default()
+        };
+        let pdf_rotate_btn = if eff_preview_w > 0.0 {
+            RectF::new(pdf_fit_btn.x - 30.0, pdf_pager_bar.y + 7.0, 26.0, 26.0)
         } else {
             RectF::default()
         };
@@ -546,10 +590,12 @@ impl UiLayout {
             btn_view_toggle,
             btn_dual_toggle,
             btn_preview_toggle,
+            btn_settings,
             btn_theme_toggle,
             sidebar,
             sidebar_splitter,
             place_rects,
+            pinned_rects,
             drive_rects,
             panes_region,
             primary_pane,
@@ -558,10 +604,15 @@ impl UiLayout {
             preview_splitter,
             preview_panel,
             preview_header,
+            preview_copy_btn,
+            preview_find_btn,
+            preview_find_bar,
             preview_body,
             pdf_pager_bar,
             pdf_prev_btn,
             pdf_next_btn,
+            pdf_rotate_btn,
+            pdf_fit_btn,
             pdf_zoom_out_btn,
             pdf_zoom_reset_btn,
             pdf_zoom_in_btn,

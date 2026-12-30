@@ -349,13 +349,17 @@ fn draw_toolbar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
     );
 
     draw_icon_btn(d2d, state, layout.btn_new_folder, "+📁", true);
-    let is_grid = state.config.view_mode == ViewMode::Grid;
+    let mode_label = match state.config.view_mode {
+        ViewMode::Details => "List",
+        ViewMode::Grid => "Grid",
+        ViewMode::Columns => "Cols",
+    };
     draw_toggle_pill(
         d2d,
         state,
         layout.btn_view_toggle,
-        if is_grid { "Grid" } else { "List" },
-        is_grid,
+        mode_label,
+        state.config.view_mode != ViewMode::Details,
     );
     draw_toggle_pill(d2d, state, layout.btn_dual_toggle, "Split", state.config.dual_pane);
     draw_toggle_pill(
@@ -366,6 +370,7 @@ fn draw_toolbar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         state.config.show_preview_panel,
     );
 
+    draw_icon_btn(d2d, state, layout.btn_settings, "⚙", true);
     let theme_glyph = match state.config.theme {
         ThemeMode::Dark => "☀",
         ThemeMode::Light => "☾",
@@ -490,6 +495,52 @@ fn draw_sidebar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             } else {
                 pal.text_secondary
             },
+        );
+    }
+
+    if let Some(first_pin_rect) = layout.pinned_rects.first() {
+        d2d.draw_text(
+            "PINNED",
+            RectF::new(14.0, first_pin_rect.y - 20.0, layout.sidebar.w - 24.0, 18.0),
+            &d2d.font_small,
+            pal.text_muted,
+        );
+    }
+
+    for (i, pin_path) in state.config.pinned_paths.iter().enumerate() {
+        let Some(&rect) = layout.pinned_rects.get(i) else {
+            continue;
+        };
+        let active = *current_path == *pin_path;
+        let hovered = state.hover_pinned == Some(i);
+        if active {
+            d2d.fill_rounded(rect, 6.0, pal.accent_soft);
+            d2d.fill_rounded(
+                RectF::new(rect.x + 2.0, rect.y + 6.0, 3.0, rect.h - 12.0),
+                1.5,
+                pal.accent,
+            );
+        } else if hovered {
+            d2d.fill_rounded(rect, 6.0, pal.row_hover_bg);
+        }
+        d2d.draw_file_icon(
+            rect.x + 10.0,
+            rect.y + 7.0,
+            16.0,
+            snappy_core::FileKind::Folder,
+            if active { pal.accent } else { [0.96, 0.78, 0.28, 1.0] },
+            pal.sidebar_bg,
+        );
+        let label = pin_path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| pin_path.display().to_string());
+        d2d.draw_text(
+            &label,
+            RectF::new(rect.x + 34.0, rect.y, rect.w - 40.0, rect.h),
+            if active { &d2d.font_ui_bold } else { &d2d.font_ui },
+            if active { pal.text_primary } else { pal.text_secondary },
         );
     }
 
@@ -1227,6 +1278,29 @@ fn draw_pane(
         rt.PopAxisAlignedClip();
     }
 
+    // Marquee rubber-band selection overlay
+    if let DragMode::MarqueeSelect {
+        pane,
+        start_x,
+        start_y,
+        current_x,
+        current_y,
+        ..
+    } = state.drag_mode
+    {
+        if pane == pane_id {
+            let x0 = start_x.min(current_x);
+            let y0 = start_y.min(current_y);
+            let w = (start_x - current_x).abs();
+            let h = (start_y - current_y).abs();
+            let mr = RectF::new(x0, y0, w, h);
+            let mut fill = pal.accent;
+            fill[3] = 0.16;
+            d2d.fill_rect(mr, fill);
+            d2d.stroke_rounded(mr, 1.0, 1.0, pal.accent);
+        }
+    }
+
     // Highlight pane root if dragging files directly onto this pane
     if matches!(state.drop_target, Some(DropTarget::PaneRoot { pane, .. }) if pane == pane_id) {
         d2d.stroke_rounded(pane_layout.viewport.inset(2.0, 2.0), 6.0, 2.0, pal.accent);
@@ -1337,12 +1411,54 @@ fn draw_preview_panel(
         RectF::new(
             layout.preview_header.x + 16.0,
             layout.preview_header.y + 8.0,
-            layout.preview_header.w - 32.0,
+            (layout.preview_header.w - 122.0).max(40.0),
             24.0,
         ),
         &d2d.font_title,
         pal.text_primary,
     );
+
+    if preview.content.plain_text_for_copy().is_some() {
+        draw_pager_btn(d2d, state, layout.preview_find_btn, "Find", state.preview_find_open);
+        draw_pager_btn(d2d, state, layout.preview_copy_btn, "Copy", true);
+    }
+
+    let body_rect = if state.preview_find_open && preview.content.plain_text_for_copy().is_some() {
+        let fb = layout.preview_find_bar;
+        d2d.fill_rect(fb, pal.toolbar_bg);
+        d2d.draw_line(fb.x, fb.bottom() - 0.5, fb.right(), fb.bottom() - 0.5, 1.0, pal.border_subtle);
+        let input_r = RectF::new(fb.x + 10.0, fb.y + 5.0, (fb.w - 20.0).max(60.0), 24.0);
+        d2d.fill_rounded(input_r, 5.0, pal.input_bg);
+        d2d.stroke_rounded(input_r, 5.0, 1.0, pal.accent);
+        let disp = if state.preview_find_edit.buf.is_empty() {
+            "Find in preview… (Esc to close)".to_string()
+        } else {
+            state.preview_find_edit.display_string()
+        };
+        d2d.draw_text(
+            &disp,
+            input_r.inset(8.0, 0.0),
+            &d2d.font_small,
+            if state.preview_find_edit.buf.is_empty() {
+                pal.text_muted
+            } else {
+                pal.text_primary
+            },
+        );
+        RectF::new(
+            layout.preview_body.x,
+            layout.preview_body.y + fb.h,
+            layout.preview_body.w,
+            (layout.preview_body.h - fb.h).max(40.0),
+        )
+    } else {
+        layout.preview_body
+    };
+    let find_q = if state.preview_find_open {
+        state.preview_find_edit.buf.trim().to_ascii_lowercase()
+    } else {
+        String::new()
+    };
 
     let sub = format!(
         "{}  •  {}  •  {:.1} ms",
@@ -1395,8 +1511,12 @@ fn draw_preview_panel(
                     let max_w = (canvas.w - pad * 2.0).max(32.0);
                     let iw = (*width).max(1) as f32;
                     let ih = (*height).max(1) as f32;
-                    // Default Fit-to-Width for large images without upscaling tiny icons.
-                    let base_scale = (max_w / iw).min(1.0);
+                    let base_scale = if state.preview_fit_page {
+                        let max_h = (canvas.h - pad * 2.0).max(32.0);
+                        (max_w / iw).min(max_h / ih).min(1.0)
+                    } else {
+                        (max_w / iw).min(1.0)
+                    };
                     let scale = base_scale * state.preview_zoom;
                     let dw = iw * scale;
                     let dh = ih * scale;
@@ -1409,7 +1529,7 @@ fn draw_preview_panel(
 
                     let frame = RectF::new(dx - 2.0, dy - 2.0, dw + 4.0, dh + 4.0);
                     d2d.fill_rounded(frame, 6.0, pal.input_bg);
-                    d2d.draw_bitmap(bmp, RectF::new(dx, dy, dw, dh));
+                    d2d.draw_bitmap_rotated(bmp, RectF::new(dx, dy, dw, dh), state.preview_rotation_deg);
                     d2d.stroke_rounded(frame, 6.0, 1.0, pal.border_subtle);
                 }
             }
@@ -1469,7 +1589,7 @@ fn draw_preview_panel(
                 d2d.fill_rect(page_rect, [1.0, 1.0, 1.0, 1.0]);
 
                 if let Some(bmp) = d2d.get_pdf_page(state.preview_gen, page_idx) {
-                    d2d.draw_bitmap(bmp, page_rect);
+                    d2d.draw_bitmap_rotated(bmp, page_rect, state.preview_rotation_deg);
                 } else {
                     pdf_pages_to_request.push(page_idx);
                     let ph_txt = format!("Rendering page {}…", page_idx + 1);
@@ -1513,44 +1633,44 @@ fn draw_preview_panel(
             draw_preview_bottom_bar(d2d, state, layout, Some((cur_page, total_pages)));
         }
         PreviewContent::Code { lines, .. } => {
-            let clip = to_d2d_rect(layout.preview_body);
+            let clip = to_d2d_rect(body_rect);
             unsafe {
                 rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             }
             let line_h = 18.0f32;
             let gutter_w = 42.0f32;
 
-            // Subtle line-number gutter strip
             d2d.fill_rect(
-                RectF::new(
-                    layout.preview_body.x,
-                    layout.preview_body.y,
-                    gutter_w,
-                    layout.preview_body.h,
-                ),
+                RectF::new(body_rect.x, body_rect.y, gutter_w, body_rect.h),
                 pal.sidebar_bg,
             );
             d2d.draw_line(
-                layout.preview_body.x + gutter_w,
-                layout.preview_body.y,
-                layout.preview_body.x + gutter_w,
-                layout.preview_body.bottom(),
+                body_rect.x + gutter_w,
+                body_rect.y,
+                body_rect.x + gutter_w,
+                body_rect.bottom(),
                 1.0,
                 pal.border_subtle,
             );
 
             let first = (state.preview_scroll_y / line_h).floor().max(0.0) as usize;
-            let vis = (layout.preview_body.h / line_h).ceil() as usize + 2;
+            let vis = (body_rect.h / line_h).ceil() as usize + 2;
             let last = (first + vis).min(lines.len());
-            let code_x = layout.preview_body.x + gutter_w + 10.0;
-            let code_w = (layout.preview_body.w - gutter_w - 18.0).max(20.0);
+            let code_x = body_rect.x + gutter_w + 10.0;
+            let code_w = (body_rect.w - gutter_w - 18.0).max(20.0);
 
             for idx in first..last {
-                let ly = layout.preview_body.y + 8.0 + idx as f32 * line_h - state.preview_scroll_y;
+                let ly = body_rect.y + 8.0 + idx as f32 * line_h - state.preview_scroll_y;
+                if !find_q.is_empty() && lines[idx].text.to_ascii_lowercase().contains(&find_q) {
+                    d2d.fill_rect(
+                        RectF::new(body_rect.x + gutter_w + 1.0, ly, body_rect.w - gutter_w - 2.0, line_h),
+                        [0.98, 0.78, 0.24, 0.22],
+                    );
+                }
                 let num_str = (idx + 1).to_string();
                 d2d.draw_text(
                     &num_str,
-                    RectF::new(layout.preview_body.x + 2.0, ly, gutter_w - 8.0, line_h),
+                    RectF::new(body_rect.x + 2.0, ly, gutter_w - 8.0, line_h),
                     &d2d.font_small_right,
                     pal.text_muted,
                 );
@@ -1561,8 +1681,146 @@ fn draw_preview_panel(
                 rt.PopAxisAlignedClip();
             }
         }
+        PreviewContent::Table { headers, rows, .. } => {
+            let clip = to_d2d_rect(body_rect);
+            unsafe {
+                rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            let num_cols = headers.len().max(1);
+            let col_w = ((body_rect.w - 12.0) / num_cols.min(6) as f32).clamp(76.0, 180.0);
+            let hdr_h = 26.0f32;
+            let row_h = 24.0f32;
+
+            // Sticky header row
+            d2d.fill_rect(RectF::new(body_rect.x, body_rect.y, body_rect.w, hdr_h), pal.toolbar_bg);
+            for (ci, h_txt) in headers.iter().enumerate() {
+                let cx = body_rect.x + ci as f32 * col_w;
+                if cx > body_rect.right() {
+                    break;
+                }
+                d2d.draw_text(
+                    h_txt,
+                    RectF::new(cx + 8.0, body_rect.y, (col_w - 12.0).max(16.0), hdr_h),
+                    &d2d.font_ui_bold,
+                    pal.accent,
+                );
+                d2d.draw_line(cx + col_w, body_rect.y, cx + col_w, body_rect.bottom(), 1.0, pal.border_subtle);
+            }
+            d2d.draw_line(body_rect.x, body_rect.y + hdr_h, body_rect.right(), body_rect.y + hdr_h, 1.0, pal.accent);
+
+            let first = (state.preview_scroll_y / row_h).floor().max(0.0) as usize;
+            let vis = ((body_rect.h - hdr_h) / row_h).ceil() as usize + 2;
+            let last = (first + vis).min(rows.len());
+            for r_idx in first..last {
+                let ry = body_rect.y + hdr_h + r_idx as f32 * row_h - state.preview_scroll_y;
+                if ry + row_h < body_rect.y + hdr_h {
+                    continue;
+                }
+                let row = &rows[r_idx];
+                let hit_find = !find_q.is_empty()
+                    && row.iter().any(|c| c.to_ascii_lowercase().contains(&find_q));
+                if hit_find {
+                    d2d.fill_rect(RectF::new(body_rect.x, ry, body_rect.w, row_h), [0.98, 0.78, 0.24, 0.22]);
+                } else if r_idx % 2 == 1 {
+                    d2d.fill_rect(RectF::new(body_rect.x, ry, body_rect.w, row_h), [0.5, 0.5, 0.5, 0.05]);
+                }
+                for (ci, cell) in row.iter().enumerate() {
+                    let cx = body_rect.x + ci as f32 * col_w;
+                    if cx > body_rect.right() {
+                        break;
+                    }
+                    d2d.draw_text(
+                        cell,
+                        RectF::new(cx + 8.0, ry, (col_w - 12.0).max(16.0), row_h),
+                        &d2d.font_small,
+                        pal.text_primary,
+                    );
+                }
+            }
+            unsafe {
+                rt.PopAxisAlignedClip();
+            }
+        }
+        PreviewContent::Markdown { blocks } => {
+            let clip = to_d2d_rect(body_rect);
+            unsafe {
+                rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            let mut y = body_rect.y + 12.0 - state.preview_scroll_y;
+            let content_w = (body_rect.w - 32.0).max(40.0);
+            for block in blocks {
+                if y > body_rect.bottom() + 40.0 {
+                    break;
+                }
+                match block {
+                    snappy_preview::MdBlock::Heading { level, text } => {
+                        let bh = match level { 1 => 30.0, 2 => 26.0, _ => 22.0 };
+                        if y + bh >= body_rect.y {
+                            d2d.draw_text(
+                                text,
+                                RectF::new(body_rect.x + 16.0, y, content_w, bh),
+                                if *level == 1 { &d2d.font_title } else { &d2d.font_ui_bold },
+                                if *level == 1 { pal.accent } else { pal.text_primary },
+                            );
+                            if *level <= 2 {
+                                d2d.draw_line(body_rect.x + 16.0, y + bh - 2.0, body_rect.x + 16.0 + content_w, y + bh - 2.0, 1.0, pal.border_subtle);
+                            }
+                        }
+                        y += bh + 6.0;
+                    }
+                    snappy_preview::MdBlock::Paragraph(text) => {
+                        let est_lines = ((text.chars().count() as f32 * 6.8) / content_w).ceil().max(1.0);
+                        let bh = (est_lines * 18.0).min(180.0);
+                        if y + bh >= body_rect.y {
+                            if !find_q.is_empty() && text.to_ascii_lowercase().contains(&find_q) {
+                                d2d.fill_rounded(RectF::new(body_rect.x + 12.0, y, content_w + 8.0, bh), 4.0, [0.98, 0.78, 0.24, 0.20]);
+                            }
+                            d2d.draw_text(text, RectF::new(body_rect.x + 16.0, y, content_w, bh), &d2d.font_doc_wrap, pal.text_primary);
+                        }
+                        y += bh + 8.0;
+                    }
+                    snappy_preview::MdBlock::Bullet(text) => {
+                        let est_lines = ((text.chars().count() as f32 * 6.8) / (content_w - 16.0).max(20.0)).ceil().max(1.0);
+                        let bh = (est_lines * 18.0).min(120.0);
+                        if y + bh >= body_rect.y {
+                            d2d.draw_text("•", RectF::new(body_rect.x + 18.0, y, 14.0, 18.0), &d2d.font_ui_bold, pal.accent);
+                            d2d.draw_text(text, RectF::new(body_rect.x + 32.0, y, (content_w - 16.0).max(20.0), bh), &d2d.font_doc_wrap, pal.text_primary);
+                        }
+                        y += bh + 4.0;
+                    }
+                    snappy_preview::MdBlock::Quote(text) => {
+                        let est_lines = ((text.chars().count() as f32 * 6.8) / (content_w - 18.0).max(20.0)).ceil().max(1.0);
+                        let bh = (est_lines * 18.0 + 6.0).min(140.0);
+                        if y + bh >= body_rect.y {
+                            d2d.fill_rect(RectF::new(body_rect.x + 16.0, y, 3.0, bh), pal.accent);
+                            d2d.draw_text(text, RectF::new(body_rect.x + 28.0, y + 3.0, (content_w - 16.0).max(20.0), bh), &d2d.font_doc_wrap, pal.text_secondary);
+                        }
+                        y += bh + 8.0;
+                    }
+                    snappy_preview::MdBlock::CodeBlock(code) => {
+                        let lcnt = code.lines().count().clamp(1, 20) as f32;
+                        let bh = lcnt * 16.5 + 12.0;
+                        if y + bh >= body_rect.y {
+                            d2d.fill_rounded(RectF::new(body_rect.x + 16.0, y, content_w, bh), 6.0, pal.sidebar_bg);
+                            d2d.stroke_rounded(RectF::new(body_rect.x + 16.0, y, content_w, bh), 6.0, 1.0, pal.border_subtle);
+                            d2d.draw_text(code, RectF::new(body_rect.x + 24.0, y + 6.0, (content_w - 16.0).max(20.0), bh - 10.0), &d2d.font_mono_wrap, pal.text_primary);
+                        }
+                        y += bh + 10.0;
+                    }
+                    snappy_preview::MdBlock::Divider => {
+                        if y + 10.0 >= body_rect.y {
+                            d2d.draw_line(body_rect.x + 16.0, y + 5.0, body_rect.x + 16.0 + content_w, y + 5.0, 1.0, pal.border_subtle);
+                        }
+                        y += 14.0;
+                    }
+                }
+            }
+            unsafe {
+                rt.PopAxisAlignedClip();
+            }
+        }
         PreviewContent::Text { body, monospace } => {
-            let clip = to_d2d_rect(layout.preview_body);
+            let clip = to_d2d_rect(body_rect);
             unsafe {
                 rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             }
@@ -1572,10 +1830,10 @@ fn draw_preview_panel(
                 &d2d.font_doc_wrap
             };
             let text_rect = RectF::new(
-                layout.preview_body.x + 16.0,
-                layout.preview_body.y + 12.0 - state.preview_scroll_y,
-                (layout.preview_body.w - 32.0).max(40.0),
-                (layout.preview_body.h + state.preview_scroll_y + 4000.0).max(200.0),
+                body_rect.x + 16.0,
+                body_rect.y + 12.0 - state.preview_scroll_y,
+                (body_rect.w - 32.0).max(40.0),
+                (body_rect.h + state.preview_scroll_y + 4000.0).max(200.0),
             );
             d2d.draw_text(body, text_rect, fmt, pal.text_primary);
             unsafe {
@@ -1639,7 +1897,15 @@ fn draw_preview_bottom_bar(
         );
     }
 
-    // Zoom controls (−  Fit / 100%  +)
+    // Rotate (↻), Fit Mode (FitW/FitP) & Zoom controls (−  Fit / 100%  +)
+    draw_pager_btn(d2d, state, layout.pdf_rotate_btn, "↻", true);
+    draw_pager_btn(
+        d2d,
+        state,
+        layout.pdf_fit_btn,
+        if state.preview_fit_page { "FitP" } else { "FitW" },
+        true,
+    );
     draw_pager_btn(d2d, state, layout.pdf_zoom_out_btn, "−", state.preview_zoom > 0.51);
     let pct = if (state.preview_zoom - 1.0).abs() < 0.02 {
         "Fit".to_string()
@@ -1960,7 +2226,7 @@ fn draw_inline_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
     d2d.fill_rounded(field, 6.0, pal.input_bg);
     d2d.stroke_rounded(field, 6.0, 1.2, pal.accent);
 
-    let buf_display = format!("{}|", state.input_buf);
+    let buf_display = state.input_edit.display_string();
     d2d.draw_text(&buf_display, field.inset(10.0, 0.0), &d2d.font_ui, pal.text_primary);
 
     if is_search {
@@ -2016,9 +2282,9 @@ fn draw_context_menu(d2d: &D2dContext, state: &AppState, menu: &crate::state::Co
     }
 }
 
-fn draw_toast(d2d: &D2dContext, state: &AppState, layout: &UiLayout, msg: &str) {
-    let pal = state.palette;
-    let tw = (msg.chars().count() as f32 * 7.8 + 36.0).clamp(180.0, 480.0);
+pub fn toast_rect(layout: &UiLayout, msg: &str, undoable: bool) -> (RectF, Option<RectF>) {
+    let extra = if undoable { 72.0 } else { 0.0 };
+    let tw = (msg.chars().count() as f32 * 7.8 + 36.0 + extra).clamp(180.0, 540.0);
     let th = 32.0;
     let rect = RectF::new(
         (layout.width - tw) * 0.5,
@@ -2026,7 +2292,33 @@ fn draw_toast(d2d: &D2dContext, state: &AppState, layout: &UiLayout, msg: &str) 
         tw,
         th,
     );
+    let undo_btn = if undoable {
+        Some(RectF::new(rect.right() - 62.0, rect.y + 4.0, 54.0, 24.0))
+    } else {
+        None
+    };
+    (rect, undo_btn)
+}
+
+fn draw_toast(d2d: &D2dContext, state: &AppState, layout: &UiLayout, msg: &str) {
+    let pal = state.palette;
+    let (rect, undo_btn) = toast_rect(layout, msg, state.toast_undoable);
     d2d.fill_rounded(rect, 8.0, pal.menu_bg);
     d2d.stroke_rounded(rect, 8.0, 1.0, pal.accent);
-    d2d.draw_text(msg, rect, &d2d.font_ui_center, pal.text_primary);
+    let text_rect = if let Some(ub) = undo_btn {
+        RectF::new(rect.x + 12.0, rect.y, (ub.x - rect.x - 16.0).max(40.0), rect.h)
+    } else {
+        rect
+    };
+    d2d.draw_text(msg, text_rect, &d2d.font_ui_center, pal.text_primary);
+    if let Some(ub) = undo_btn {
+        let hov = ub.contains(state.hover_pos.0, state.hover_pos.1);
+        d2d.fill_rounded(ub, 5.0, if hov { pal.accent } else { pal.accent_soft });
+        d2d.draw_text(
+            "Undo",
+            ub,
+            &d2d.font_small,
+            if hov { [0.05, 0.07, 0.10, 1.0] } else { pal.accent },
+        );
+    }
 }

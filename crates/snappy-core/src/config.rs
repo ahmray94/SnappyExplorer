@@ -58,6 +58,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_font_scale() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme: ThemeMode,
@@ -74,6 +78,18 @@ pub struct AppConfig {
     pub preview_width: f32,
     pub window_width: i32,
     pub window_height: i32,
+    #[serde(default)]
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
+    #[serde(default)]
+    pub window_maximized: bool,
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f32,
+    #[serde(default = "default_true")]
+    pub single_instance: bool,
+    #[serde(default)]
+    pub recent_folders: Vec<PathBuf>,
     pub pinned_paths: Vec<PathBuf>,
     #[serde(default = "default_columns")]
     pub columns: Vec<ColumnConfig>,
@@ -113,6 +129,12 @@ impl Default for AppConfig {
             preview_width: 360.0,
             window_width: 1320,
             window_height: 820,
+            window_x: None,
+            window_y: None,
+            window_maximized: false,
+            font_scale: 1.0,
+            single_instance: true,
+            recent_folders: Vec::new(),
             pinned_paths: Vec::new(),
             columns: default_columns(),
             session_tabs: Vec::new(),
@@ -188,5 +210,56 @@ impl AppConfig {
         let key = dir.to_string_lossy().to_ascii_lowercase();
         self.folder_formats.remove(&key);
         self.save();
+    }
+
+    /// Moves `dir` to the front of `recent_folders` (deduplicated case-insensitively, capped at 30).
+    pub fn record_recent_folder(&mut self, dir: &std::path::Path) {
+        let key = dir.to_string_lossy().to_ascii_lowercase();
+        self.recent_folders
+            .retain(|p| p.to_string_lossy().to_ascii_lowercase() != key);
+        self.recent_folders.insert(0, dir.to_path_buf());
+        if self.recent_folders.len() > 30 {
+            self.recent_folders.truncate(30);
+        }
+    }
+
+    /// Pins or unpins a folder in `pinned_paths`. Returns `true` if the folder is now pinned.
+    pub fn toggle_pinned_path(&mut self, dir: &std::path::Path) -> bool {
+        let key = dir.to_string_lossy().to_ascii_lowercase();
+        if let Some(pos) = self
+            .pinned_paths
+            .iter()
+            .position(|p| p.to_string_lossy().to_ascii_lowercase() == key)
+        {
+            self.pinned_paths.remove(pos);
+            self.save();
+            false
+        } else {
+            self.pinned_paths.push(dir.to_path_buf());
+            self.save();
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracks_recent_and_pinned_folders() {
+        let mut cfg = AppConfig::default();
+        let a = PathBuf::from(r"C:\Alpha");
+        let b = PathBuf::from(r"C:\Beta");
+        cfg.record_recent_folder(&a);
+        cfg.record_recent_folder(&b);
+        cfg.record_recent_folder(std::path::Path::new(r"c:\alpha"));
+        assert_eq!(cfg.recent_folders.len(), 2);
+        assert_eq!(cfg.recent_folders[0].to_string_lossy().to_ascii_lowercase(), r"c:\alpha");
+
+        assert!(cfg.toggle_pinned_path(&a));
+        assert_eq!(cfg.pinned_paths.len(), 1);
+        assert!(!cfg.toggle_pinned_path(std::path::Path::new(r"c:\alpha")));
+        assert!(cfg.pinned_paths.is_empty());
     }
 }

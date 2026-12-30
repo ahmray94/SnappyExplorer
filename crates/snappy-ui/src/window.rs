@@ -23,13 +23,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassW, SetCursor,
-    SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, GWLP_USERDATA, HTCLIENT, IDC_ARROW, IDC_SIZEWE, MSG, SW_SHOW, WM_CHAR,
-    WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
-    WM_XBUTTONDOWN, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    GetWindowLongPtrW, GetWindowPlacement, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassW,
+    SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW,
+    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HTCLIENT, IDC_ARROW, IDC_SIZEWE, MSG, SW_MAXIMIZE,
+    SW_SHOW, WINDOWPLACEMENT, WM_CHAR, WM_COPYDATA, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
+    WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 
 use crate::d2d::D2dContext;
@@ -37,10 +38,10 @@ use crate::layout::{PaneLayout, MAX_COL_W, MIN_COL_W, ROW_H};
 use crate::palette::PaletteAction;
 use crate::render;
 use crate::state::{
-    AppState, ContextAction, DragMode, InputMode, PaneId, ToolModal, UndoOp, WM_APP_FS_DONE,
-    WM_APP_GIT_DONE, WM_APP_PREVIEW_DONE, WM_APP_SEARCH_DONE, WM_APP_SIZES_DONE, WM_APP_THUMB_DONE,
-    WM_APP_TOOL_DONE, WM_APP_TRANSFER_EVENT, WM_APP_UPDATE_EVENT, WM_APP_WATCH_PRIMARY,
-    WM_APP_WATCH_SECONDARY,
+    AppState, ContextAction, DragMode, InputMode, PaneId, ToolModal, UndoOp, WM_APP_ARCHIVE_DONE,
+    WM_APP_FS_DONE, WM_APP_GIT_DONE, WM_APP_PREVIEW_DONE, WM_APP_SEARCH_DONE, WM_APP_SIZES_DONE,
+    WM_APP_THUMB_DONE, WM_APP_TOOL_DONE, WM_APP_TRANSFER_EVENT, WM_APP_UPDATE_EVENT,
+    WM_APP_WATCH_PRIMARY, WM_APP_WATCH_SECONDARY,
 };
 
 const TIMER_HUD: usize = 1;
@@ -64,6 +65,10 @@ fn loword_i16(v: isize) -> f32 {
 
 fn hiword_i16(v: isize) -> f32 {
     ((v as u32 >> 16) & 0xFFFF) as i16 as f32
+}
+
+pub fn apply_win11_dwm_public(hwnd: HWND, mode: ThemeMode) {
+    apply_win11_dwm(hwnd, mode);
 }
 
 fn apply_win11_dwm(hwnd: HWND, mode: ThemeMode) {
@@ -101,9 +106,23 @@ pub fn run_main_window(initial_path: Option<PathBuf>) -> Result<(), String> {
     }
 
     let d2d = D2dContext::new()?;
-    let state = AppState::new(initial_path);
+    let state = AppState::new(initial_path.clone());
+    if state.config.single_instance
+        && snappy_shell::try_forward_to_existing_instance(
+            "SnappyExplorerMainWindow",
+            initial_path.as_deref(),
+        )
+    {
+        unsafe { CoUninitialize() };
+        return Ok(());
+    }
+    let init_x = state.config.window_x.unwrap_or(CW_USEDEFAULT);
+    let init_y = state.config.window_y.unwrap_or(CW_USEDEFAULT);
     let init_w = state.config.window_width;
     let init_h = state.config.window_height;
+    let start_max = state.config.window_maximized;
+    let mut d2d = d2d;
+    let _ = d2d.set_font_scale(state.config.font_scale);
 
     let controller = Box::new(WindowController { d2d, state });
     let controller_ptr = Box::into_raw(controller);
@@ -130,8 +149,8 @@ pub fn run_main_window(initial_path: Option<PathBuf>) -> Result<(), String> {
             PCWSTR(class_name.as_ptr()),
             PCWSTR(title.as_ptr()),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            init_x,
+            init_y,
             init_w,
             init_h,
             None,
@@ -141,7 +160,7 @@ pub fn run_main_window(initial_path: Option<PathBuf>) -> Result<(), String> {
         )
         .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = ShowWindow(hwnd, if start_max { SW_MAXIMIZE } else { SW_SHOW });
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -364,6 +383,24 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
 
+        WM_APP_ARCHIVE_DONE => {
+            if ctrl.state.drain_archive_events() {
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        WM_COPYDATA => {
+            if let Some(maybe_path) = snappy_shell::decode_copydata_path(lparam.0) {
+                if let Some(p) = maybe_path {
+                    ctrl.state.new_tab(Some(p));
+                }
+                invalidate(hwnd);
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
         WM_APP_WATCH_PRIMARY => {
             if let Some(w) = &ctrl.state.primary_watcher {
                 if w.drain_changed().is_some() {
@@ -437,30 +474,57 @@ unsafe extern "system" fn wnd_proc(
                         if let Some(drop_t) = target {
                             let dest_dir = drop_t.dest_path().to_path_buf();
                             let dest_label = drop_t.label().to_string();
-                            let valid_sources: Vec<PathBuf> = paths
-                                .into_iter()
-                                .filter(|p| {
-                                    p != &dest_dir
-                                        && p.parent() != Some(dest_dir.as_path())
-                                        && !dest_dir.starts_with(p)
-                                })
+                            // If dragging entries out of an open virtual archive, extract them asynchronously.
+                            let archive_items: Vec<(PathBuf, String)> = paths
+                                .iter()
+                                .filter_map(|p| snappy_archive::parse_virtual_path(p))
                                 .collect();
-                            if !valid_sources.is_empty() {
-                                let is_copy = key_down(VK_CONTROL.0);
-                                let kind = if is_copy {
-                                    snappy_transfer::TransferKind::Copy
-                                } else {
-                                    snappy_transfer::TransferKind::Move
-                                };
-                                ctrl.state.enqueue_transfer(valid_sources, dest_dir, kind);
-                                ctrl.state.show_toast(format!(
-                                    "Queued {} → {}",
-                                    if is_copy { "copy" } else { "move" },
-                                    dest_label
-                                ));
+                            if !archive_items.is_empty() && snappy_archive::parse_virtual_path(&dest_dir).is_none() {
+                                let hwnd_raw = hwnd.0 as isize;
+                                ctrl.state.show_toast(format!("Extracting {} item(s) → {dest_label}", archive_items.len()));
+                                ctrl.state.archive_worker.submit(snappy_archive::ArchiveJob::ExtractMany {
+                                    items: archive_items,
+                                    dest_dir,
+                                    notify: Box::new(move || {
+                                        if hwnd_raw != 0 {
+                                            unsafe {
+                                                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                                    HWND(hwnd_raw as *mut _),
+                                                    WM_APP_ARCHIVE_DONE,
+                                                    WPARAM(0),
+                                                    LPARAM(0),
+                                                );
+                                            }
+                                        }
+                                    }),
+                                });
+                            } else {
+                                let valid_sources: Vec<PathBuf> = paths
+                                    .into_iter()
+                                    .filter(|p| {
+                                        p != &dest_dir
+                                            && p.parent() != Some(dest_dir.as_path())
+                                            && !dest_dir.starts_with(p)
+                                    })
+                                    .collect();
+                                if !valid_sources.is_empty() {
+                                    let is_copy = key_down(VK_CONTROL.0);
+                                    let kind = if is_copy {
+                                        snappy_transfer::TransferKind::Copy
+                                    } else {
+                                        snappy_transfer::TransferKind::Move
+                                    };
+                                    ctrl.state.enqueue_transfer(valid_sources, dest_dir, kind);
+                                    ctrl.state.show_toast(format!(
+                                        "Queued {} → {}",
+                                        if is_copy { "copy" } else { "move" },
+                                        dest_label
+                                    ));
+                                }
                             }
                         }
                     }
+                    DragMode::MarqueeSelect { .. } => {}
                     DragMode::SidebarSplit
                     | DragMode::DualSplit
                     | DragMode::PreviewSplit
@@ -495,6 +559,46 @@ unsafe extern "system" fn wnd_proc(
             if let Some(t) = layout.tabs.iter().find(|t| t.rect.contains(x, y)) {
                 ctrl.state.close_tab(t.index);
                 invalidate(hwnd);
+            } else if let Some(i) = layout.place_rects.iter().position(|r| r.contains(x, y)) {
+                if let Some(p) = ctrl.state.places.get(i).map(|q| q.path.clone()) {
+                    ctrl.state.new_tab(Some(p));
+                    invalidate(hwnd);
+                }
+            } else if let Some(i) = layout.pinned_rects.iter().position(|r| r.contains(x, y)) {
+                if let Some(p) = ctrl.state.config.pinned_paths.get(i).cloned() {
+                    ctrl.state.new_tab(Some(p));
+                    invalidate(hwnd);
+                }
+            } else if let Some(i) = layout.drive_rects.iter().position(|r| r.contains(x, y)) {
+                if let Some(p) = ctrl.state.drives.get(i).map(|d| d.root.clone()) {
+                    ctrl.state.new_tab(Some(p));
+                    invalidate(hwnd);
+                }
+            } else {
+                let crumbs = split_breadcrumbs(&ctrl.state.active().path);
+                if let Some(c) = layout.crumbs.iter().find(|c| c.rect.contains(x, y)) {
+                    if let Some((_, p)) = crumbs.get(c.index) {
+                        ctrl.state.new_tab(Some(p.clone()));
+                        invalidate(hwnd);
+                    }
+                } else {
+                    let (pid, pl) = pane_at_point(&layout, x, y);
+                    let tab = ctrl.state.pane(pid);
+                    if let Some(row) = pl.item_hit_test(ctrl.state.config.view_mode, x, y, tab.scroll_y, tab.filtered.len()) {
+                        if let Some(&idx) = tab.filtered.get(row) {
+                            if let Some(e) = tab.entries.get(idx) {
+                                if e.is_dir {
+                                    let p = e.path.clone();
+                                    ctrl.state.new_tab(Some(p));
+                                    invalidate(hwnd);
+                                } else if snappy_archive::is_supported_archive_file(&e.path) {
+                                    ctrl.state.new_tab(Some(snappy_archive::make_virtual_path(&e.path, "")));
+                                    invalidate(hwnd);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -591,6 +695,19 @@ unsafe extern "system" fn wnd_proc(
         }
 
         WM_DESTROY => {
+            let mut wp = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if GetWindowPlacement(hwnd, &mut wp).is_ok() {
+                let rc = wp.rcNormalPosition;
+                ctrl.state.config.window_x = Some(rc.left);
+                ctrl.state.config.window_y = Some(rc.top);
+                ctrl.state.config.window_width = (rc.right - rc.left).max(640);
+                ctrl.state.config.window_height = (rc.bottom - rc.top).max(400);
+                ctrl.state.config.window_maximized =
+                    wp.showCmd == windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED.0 as u32;
+            }
             ctrl.state.save_session();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(ptr));
@@ -852,6 +969,60 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
             };
             return;
         }
+        DragMode::MarqueeSelect {
+            pane,
+            start_x,
+            start_y,
+            additive,
+            ..
+        } => {
+            ctrl.state.drag_mode = DragMode::MarqueeSelect {
+                pane,
+                start_x,
+                start_y,
+                current_x: x,
+                current_y: y,
+                additive,
+            };
+            let pl = pane_layout_for(&layout, pane);
+            let mode = ctrl.state.config.view_mode;
+            let rx0 = start_x.min(x);
+            let ry0 = start_y.min(y);
+            let rx1 = start_x.max(x);
+            let ry1 = start_y.max(y);
+            let tab = ctrl.state.pane_mut(pane);
+            if !additive {
+                tab.selected.clear();
+            }
+            match mode {
+                ViewMode::Details | ViewMode::Columns => {
+                    let count = tab.filtered.len();
+                    for row in 0..count {
+                        let y0 = pl.viewport.y + row as f32 * ROW_H - tab.scroll_y;
+                        let y1 = y0 + ROW_H;
+                        if y1 >= ry0 && y0 <= ry1 {
+                            if let Some(&idx) = tab.filtered.get(row) {
+                                tab.selected.insert(idx);
+                                tab.focused_row = Some(row);
+                            }
+                        }
+                    }
+                }
+                ViewMode::Grid => {
+                    let count = tab.filtered.len();
+                    for item in 0..count {
+                        let cr = pl.grid_cell_rect(item, tab.scroll_y);
+                        if cr.right() >= rx0 && cr.x <= rx1 && cr.bottom() >= ry0 && cr.y <= ry1 {
+                            if let Some(&idx) = tab.filtered.get(item) {
+                                tab.selected.insert(idx);
+                                tab.focused_row = Some(item);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
         DragMode::None => {}
     }
 
@@ -873,6 +1044,10 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
         .map(|t| t.index);
     ctrl.state.hover_place = layout
         .place_rects
+        .iter()
+        .position(|r| r.contains(x, y));
+    ctrl.state.hover_pinned = layout
+        .pinned_rects
         .iter()
         .position(|r| r.contains(x, y));
     ctrl.state.hover_drive = layout
@@ -912,8 +1087,23 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
     let layout = ctrl.state.compute_layout();
 
     if !matches!(ctrl.state.tool_modal, ToolModal::None) {
-        crate::tool_modal::handle_modal_click(&mut ctrl.state, hwnd, &layout, x, y);
+        crate::tool_modal::handle_modal_click(&mut ctrl.state, &mut ctrl.d2d, hwnd, &layout, x, y);
         return;
+    }
+
+    // Clickable [Undo] pill on toast banner
+    if ctrl.state.toast_undoable {
+        if let Some((msg, _)) = &ctrl.state.toast {
+            let (_, undo_btn) = render::toast_rect(&layout, msg, true);
+            if let Some(ub) = undo_btn {
+                if ub.contains(x, y) {
+                    ctrl.state.toast = None;
+                    ctrl.state.toast_undoable = false;
+                    ctrl.state.perform_undo();
+                    return;
+                }
+            }
+        }
     }
 
     if crate::transfer_ui::handle_transfer_click(&mut ctrl.state, &layout, x, y) {
@@ -987,8 +1177,32 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         return;
     }
 
-    // Preview Panel controls (PDF scroll/pager + Zoom + Pan drag)
+    // Preview Panel controls (Copy, Find, Rotate, Fit, PDF scroll/pager + Zoom + Pan drag)
     if layout.preview_panel.w > 0.0 && layout.preview_panel.contains(x, y) {
+        let copyable_text = ctrl
+            .state
+            .preview_data
+            .as_ref()
+            .and_then(|p| p.content.plain_text_for_copy());
+        if let Some(txt) = copyable_text {
+            if layout.preview_copy_btn.contains(x, y) {
+                match snappy_shell::copy_text_to_clipboard(hwnd, &txt) {
+                    Ok(()) => ctrl.state.show_toast("Copied preview text to clipboard"),
+                    Err(e) => ctrl.state.show_toast(e),
+                }
+                return;
+            }
+            if layout.preview_find_btn.contains(x, y) {
+                ctrl.state.preview_find_open = !ctrl.state.preview_find_open;
+                if ctrl.state.preview_find_open {
+                    ctrl.state.preview_find_edit.select_all();
+                }
+                return;
+            }
+            if ctrl.state.preview_find_open && layout.preview_find_bar.contains(x, y) {
+                return;
+            }
+        }
         let is_zoomable = ctrl.state.preview_data.as_ref().is_some_and(|p| {
             matches!(
                 p.content,
@@ -997,6 +1211,14 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
             )
         });
         if is_zoomable {
+            if layout.pdf_rotate_btn.contains(x, y) {
+                ctrl.state.rotate_preview_90();
+                return;
+            }
+            if layout.pdf_fit_btn.contains(x, y) {
+                ctrl.state.toggle_preview_fit();
+                return;
+            }
             if layout.pdf_zoom_out_btn.contains(x, y) {
                 ctrl.state.adjust_preview_zoom(-0.25);
                 return;
@@ -1104,7 +1326,8 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
     }
     if layout.btn_new_folder.contains(x, y) {
         ctrl.state.input_mode = InputMode::NewFolder;
-        ctrl.state.input_buf = "New folder".to_string();
+        ctrl.state.input_edit.set_all("New folder");
+        ctrl.state.input_buf = ctrl.state.input_edit.buf.clone();
         return;
     }
     if layout.btn_view_toggle.contains(x, y) {
@@ -1117,6 +1340,10 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
     }
     if layout.btn_preview_toggle.contains(x, y) {
         ctrl.state.toggle_preview();
+        return;
+    }
+    if layout.btn_settings.contains(x, y) {
+        ctrl.state.tool_modal = ToolModal::Settings;
         return;
     }
     if layout.btn_theme_toggle.contains(x, y) {
@@ -1138,14 +1365,18 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
                 }
             }
             ctrl.state.input_mode = InputMode::AddressBar;
-            ctrl.state.input_buf = ctrl.state.active().path.display().to_string();
+            let p_str = ctrl.state.active().path.display().to_string();
+            ctrl.state.input_edit.set_all(p_str.clone());
+            ctrl.state.input_buf = p_str;
         }
         return;
     }
 
     if layout.filter_box.contains(x, y) {
         ctrl.state.input_mode = InputMode::FilterBox;
-        ctrl.state.input_buf = ctrl.state.active().filter_text.clone();
+        let f_str = ctrl.state.active().filter_text.clone();
+        ctrl.state.input_edit.set_end(f_str.clone());
+        ctrl.state.input_buf = f_str;
         return;
     }
 
@@ -1156,10 +1387,18 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
         ctrl.state.input_mode = InputMode::None;
     }
 
-    // Sidebar places & drives
+    // Sidebar places, pinned folders & drives
     for (i, r) in layout.place_rects.iter().enumerate() {
         if r.contains(x, y) {
             if let Some(p) = ctrl.state.places.get(i).map(|q| q.path.clone()) {
+                ctrl.state.navigate_to(p, true);
+            }
+            return;
+        }
+    }
+    for (i, r) in layout.pinned_rects.iter().enumerate() {
+        if r.contains(x, y) {
+            if let Some(p) = ctrl.state.config.pinned_paths.get(i).cloned() {
                 ctrl.state.navigate_to(p, true);
             }
             return;
@@ -1302,8 +1541,19 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
                 ctrl.state.refresh_miller_columns();
                 ctrl.state.request_preview_for_focused();
             } else {
-                tab.selected.clear();
-                tab.focused_row = None;
+                if !ctrl_down && !shift_down {
+                    tab.selected.clear();
+                    tab.focused_row = None;
+                }
+                ctrl.state.drag_mode = DragMode::MarqueeSelect {
+                    pane: pid,
+                    start_x: x,
+                    start_y: y,
+                    current_x: x,
+                    current_y: y,
+                    additive: ctrl_down || shift_down,
+                };
+                unsafe { SetCapture(hwnd) };
             }
             return;
         }
@@ -1330,6 +1580,14 @@ fn handle_left_double_click(ctrl: &mut WindowController, x: f32, y: f32) {
         return;
     }
     let layout = ctrl.state.compute_layout();
+    if let Some(t) = layout.tabs.iter().find(|t| t.rect.contains(x, y)) {
+        ctrl.state.open_tab_context_menu(t.index, x, y);
+        return;
+    }
+    if let Some(i) = layout.pinned_rects.iter().position(|r| r.contains(x, y)) {
+        ctrl.state.open_pinned_context_menu(i, x, y);
+        return;
+    }
     let mode = ctrl.state.config.view_mode;
     let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
         (PaneId::Primary, Some(&layout.primary_pane)),
@@ -1374,6 +1632,14 @@ fn handle_right_down(ctrl: &mut WindowController, x: f32, y: f32) {
         return;
     }
     let layout = ctrl.state.compute_layout();
+    if let Some(t) = layout.tabs.iter().find(|t| t.rect.contains(x, y)) {
+        ctrl.state.open_tab_context_menu(t.index, x, y);
+        return;
+    }
+    if let Some(i) = layout.pinned_rects.iter().position(|r| r.contains(x, y)) {
+        ctrl.state.open_pinned_context_menu(i, x, y);
+        return;
+    }
     let mode = ctrl.state.config.view_mode;
     let check_panes: [(PaneId, Option<&PaneLayout>); 2] = [
         (PaneId::Primary, Some(&layout.primary_pane)),
@@ -1525,6 +1791,45 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
             ctrl.state.trigger_load_visible();
         }
         PaletteAction::RevealInExplorer => execute_context_action(ctrl, hwnd, ContextAction::RevealInExplorer),
+        PaletteAction::OpenSettings => ctrl.state.tool_modal = ToolModal::Settings,
+        PaletteAction::OpenShortcuts => ctrl.state.tool_modal = ToolModal::Shortcuts,
+        PaletteAction::TogglePinFolder => {
+            let p = ctrl.state.active().path.clone();
+            if snappy_archive::parse_virtual_path(&p).is_none() {
+                let pinned = ctrl.state.config.toggle_pinned_path(&p);
+                ctrl.state.show_toast(if pinned { "Pinned folder to sidebar" } else { "Unpinned folder from sidebar" });
+            }
+        }
+        PaletteAction::DuplicateTab => {
+            let p = ctrl.state.tabs[ctrl.state.active_tab].path.clone();
+            ctrl.state.new_tab(Some(p));
+        }
+        PaletteAction::CloseOtherTabs => {
+            let keep = ctrl.state.active_tab;
+            if keep < ctrl.state.tabs.len() {
+                let tab = ctrl.state.tabs.remove(keep);
+                ctrl.state.tabs.clear();
+                ctrl.state.tabs.push(tab);
+                ctrl.state.active_tab = 0;
+                ctrl.state.save_session();
+            }
+        }
+        PaletteAction::CopyPreviewText => {
+            if let Some(txt) = ctrl.state.preview_data.as_ref().and_then(|p| p.content.plain_text_for_copy()) {
+                match snappy_shell::copy_text_to_clipboard(hwnd, &txt) {
+                    Ok(()) => ctrl.state.show_toast("Copied preview text to clipboard"),
+                    Err(e) => ctrl.state.show_toast(e),
+                }
+            }
+        }
+        PaletteAction::TogglePreviewFind => {
+            ctrl.state.preview_find_open = !ctrl.state.preview_find_open;
+            if ctrl.state.preview_find_open {
+                ctrl.state.preview_find_edit.select_all();
+            }
+        }
+        PaletteAction::RotatePreview => ctrl.state.rotate_preview_90(),
+        PaletteAction::TogglePreviewFit => ctrl.state.toggle_preview_fit(),
         PaletteAction::RecursiveSearch => {
             ctrl.state.input_mode = InputMode::RecursiveSearch;
             ctrl.state.input_buf = ctrl.state.active().search_query.clone();
@@ -1696,6 +2001,41 @@ fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: Conte
                 ctrl.state.show_toast(e);
             }
         }
+        ContextAction::PinToSidebar => {
+            let p = ctrl
+                .state
+                .active()
+                .focused_entry()
+                .filter(|e| e.is_dir)
+                .map(|e| e.path.clone())
+                .unwrap_or_else(|| ctrl.state.active().path.clone());
+            if snappy_archive::parse_virtual_path(&p).is_none() {
+                let pinned = ctrl.state.config.toggle_pinned_path(&p);
+                ctrl.state.show_toast(if pinned { "Pinned to sidebar" } else { "Removed from pinned" });
+            }
+        }
+        ContextAction::UnpinFromSidebar(idx) => {
+            if idx < ctrl.state.config.pinned_paths.len() {
+                ctrl.state.config.pinned_paths.remove(idx);
+                ctrl.state.config.save();
+                ctrl.state.show_toast("Unpinned from sidebar");
+            }
+        }
+        ContextAction::DuplicateTab(idx) => {
+            if let Some(p) = ctrl.state.tabs.get(idx).map(|t| t.path.clone()) {
+                ctrl.state.new_tab(Some(p));
+            }
+        }
+        ContextAction::CloseTab(idx) => ctrl.state.close_tab(idx),
+        ContextAction::CloseOtherTabs(keep) => {
+            if keep < ctrl.state.tabs.len() {
+                let tab = ctrl.state.tabs.remove(keep);
+                ctrl.state.tabs.clear();
+                ctrl.state.tabs.push(tab);
+                ctrl.state.active_tab = 0;
+                ctrl.state.save_session();
+            }
+        }
         ContextAction::Copy | ContextAction::Cut => {
             let paths: Vec<PathBuf> = ctrl
                 .state
@@ -1718,11 +2058,23 @@ fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: Conte
         }
         ContextAction::Paste => {
             let dir = ctrl.state.active().path.clone();
-            match snappy_shell::paste_files_from_clipboard(hwnd, &dir) {
-                Ok(0) => ctrl.state.show_toast("Clipboard has no files to paste."),
-                Ok(n) => {
-                    ctrl.state.show_toast(format!("Pasted {n} item(s)"));
-                    ctrl.state.trigger_load_visible();
+            match snappy_shell::read_clipboard_files(hwnd) {
+                Ok((paths, is_move)) => {
+                    if paths.is_empty() {
+                        ctrl.state.show_toast("Clipboard has no files to paste.");
+                    } else {
+                        let kind = if is_move {
+                            snappy_transfer::TransferKind::Move
+                        } else {
+                            snappy_transfer::TransferKind::Copy
+                        };
+                        let count = paths.len();
+                        ctrl.state.enqueue_transfer(paths, dir, kind);
+                        ctrl.state.show_toast(format!(
+                            "Queued {} {count} item(s)",
+                            if is_move { "move of" } else { "copy of" }
+                        ));
+                    }
                 }
                 Err(e) => ctrl.state.show_toast(e),
             }
@@ -1730,12 +2082,13 @@ fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: Conte
         ContextAction::CopyToOtherPane => transfer_to_other_pane(ctrl, hwnd, false),
         ContextAction::MoveToOtherPane => transfer_to_other_pane(ctrl, hwnd, true),
         ContextAction::Rename => {
-            if let Some((name, path)) = ctrl
+            if let Some((name, path, is_dir)) = ctrl
                 .state
                 .active()
                 .focused_entry()
-                .map(|e| (e.name.clone(), e.path.clone()))
+                .map(|e| (e.name.clone(), e.path.clone(), e.is_dir))
             {
+                ctrl.state.input_edit.set_rename_smart(&name, is_dir);
                 ctrl.state.input_buf = name;
                 ctrl.state.input_mode = InputMode::Rename(path);
             }
@@ -1781,10 +2134,12 @@ fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: Conte
             }
         }
         ContextAction::NewFolder => {
+            ctrl.state.input_edit.set_all("New folder");
             ctrl.state.input_buf = "New folder".to_string();
             ctrl.state.input_mode = InputMode::NewFolder;
         }
         ContextAction::NewFile => {
+            ctrl.state.input_edit.set_rename_smart("notes.txt", false);
             ctrl.state.input_buf = "notes.txt".to_string();
             ctrl.state.input_mode = InputMode::NewFile;
         }
@@ -1813,6 +2168,27 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
 
     if !matches!(ctrl.state.tool_modal, ToolModal::None) {
         return crate::tool_modal::handle_modal_key(&mut ctrl.state, vk);
+    }
+
+    if vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_F1.0 {
+        ctrl.state.tool_modal = ToolModal::Shortcuts;
+        return true;
+    }
+    if ctrl_down && vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_OEM_COMMA.0 {
+        ctrl.state.tool_modal = ToolModal::Settings;
+        return true;
+    }
+    if ctrl_down && vk == b'P' as u16 {
+        if ctrl.state.config.recent_folders.is_empty() {
+            ctrl.state.show_toast("No recent folders yet.");
+        } else {
+            ctrl.state.context_menu = None;
+            ctrl.state.input_mode = InputMode::None;
+            ctrl.state
+                .cmd_palette
+                .open_recent_folders(&ctrl.state.config.recent_folders);
+        }
+        return true;
     }
 
     if ctrl_down && vk == b'K' as u16 {
@@ -1880,6 +2256,50 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         return true;
     }
 
+    if ctrl.state.preview_find_open {
+        if vk == VK_ESCAPE.0 {
+            ctrl.state.preview_find_open = false;
+            return true;
+        }
+        if vk == VK_BACK.0 {
+            ctrl.state.preview_find_edit.backspace();
+            return true;
+        }
+        if vk == VK_DELETE.0 {
+            ctrl.state.preview_find_edit.delete();
+            return true;
+        }
+        if vk == VK_LEFT.0 {
+            ctrl.state.preview_find_edit.move_left(shift_down);
+            return true;
+        }
+        if vk == VK_RIGHT.0 {
+            ctrl.state.preview_find_edit.move_right(shift_down);
+            return true;
+        }
+        if vk == VK_HOME.0 {
+            ctrl.state.preview_find_edit.move_home(shift_down);
+            return true;
+        }
+        if vk == VK_END.0 {
+            ctrl.state.preview_find_edit.move_end(shift_down);
+            return true;
+        }
+        if ctrl_down && vk == b'A' as u16 {
+            ctrl.state.preview_find_edit.select_all();
+            return true;
+        }
+        if ctrl_down && vk == b'V' as u16 {
+            if let Some(txt) = snappy_shell::read_clipboard_text(hwnd) {
+                ctrl.state.preview_find_edit.insert_str(&txt);
+            }
+            return true;
+        }
+        if vk == VK_RETURN.0 {
+            return true;
+        }
+    }
+
     if ctrl.state.input_mode != InputMode::None {
         if vk == VK_ESCAPE.0 {
             if ctrl.state.input_mode == InputMode::FilterBox {
@@ -1888,10 +2308,53 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
             }
             ctrl.state.input_mode = InputMode::None;
             ctrl.state.input_buf.clear();
+            ctrl.state.input_edit.clear();
+            return true;
+        }
+        if ctrl_down && vk == b'A' as u16 {
+            ctrl.state.input_edit.select_all();
+            return true;
+        }
+        if ctrl_down && vk == b'V' as u16 {
+            if let Some(txt) = snappy_shell::read_clipboard_text(hwnd) {
+                ctrl.state.input_edit.insert_str(&txt);
+                ctrl.state.input_buf = ctrl.state.input_edit.buf.clone();
+                if ctrl.state.input_mode == InputMode::FilterBox {
+                    ctrl.state.active_mut().filter_text = ctrl.state.input_buf.clone();
+                    ctrl.state.active_mut().rebuild_filter();
+                    ctrl.state.active_mut().scroll_y = 0.0;
+                }
+            }
+            return true;
+        }
+        if vk == VK_LEFT.0 {
+            ctrl.state.input_edit.move_left(shift_down);
+            return true;
+        }
+        if vk == VK_RIGHT.0 {
+            ctrl.state.input_edit.move_right(shift_down);
+            return true;
+        }
+        if vk == VK_HOME.0 {
+            ctrl.state.input_edit.move_home(shift_down);
+            return true;
+        }
+        if vk == VK_END.0 {
+            ctrl.state.input_edit.move_end(shift_down);
+            return true;
+        }
+        if vk == VK_DELETE.0 {
+            ctrl.state.input_edit.delete();
+            ctrl.state.input_buf = ctrl.state.input_edit.buf.clone();
+            if ctrl.state.input_mode == InputMode::FilterBox {
+                ctrl.state.active_mut().filter_text = ctrl.state.input_buf.clone();
+                ctrl.state.active_mut().rebuild_filter();
+            }
             return true;
         }
         if vk == VK_BACK.0 {
-            ctrl.state.input_buf.pop();
+            ctrl.state.input_edit.backspace();
+            ctrl.state.input_buf = ctrl.state.input_edit.buf.clone();
             if ctrl.state.input_mode == InputMode::FilterBox {
                 ctrl.state.active_mut().filter_text = ctrl.state.input_buf.clone();
                 ctrl.state.active_mut().rebuild_filter();
@@ -1902,6 +2365,7 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         if vk == VK_RETURN.0 {
             let mode = std::mem::replace(&mut ctrl.state.input_mode, InputMode::None);
             let value = std::mem::take(&mut ctrl.state.input_buf);
+            ctrl.state.input_edit.clear();
             match mode {
                 InputMode::AddressBar => {
                     let target = PathBuf::from(value.trim());
@@ -1914,7 +2378,7 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
                 InputMode::Rename(from) => match snappy_shell::rename_item(&from, &value) {
                     Ok(to) => {
                         ctrl.state.push_undo(UndoOp::Rename { from, to });
-                        ctrl.state.show_toast(format!("Renamed to {}", value.trim()));
+                        ctrl.state.show_undo_toast(format!("Renamed to {}", value.trim()));
                         ctrl.state.trigger_load_visible();
                     }
                     Err(e) => ctrl.state.show_toast(e),
@@ -1925,7 +2389,7 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
                         Ok(path) => {
                             ctrl.state.push_undo(UndoOp::CreateFolder { path });
                             ctrl.state
-                                .show_toast(format!("Created folder {}", value.trim()));
+                                .show_undo_toast(format!("Created folder {}", value.trim()));
                             ctrl.state.trigger_load_visible();
                         }
                         Err(e) => ctrl.state.show_toast(e),
@@ -1937,7 +2401,7 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
                         Ok(path) => {
                             ctrl.state.push_undo(UndoOp::CreateFile { path });
                             ctrl.state
-                                .show_toast(format!("Created file {}", value.trim()));
+                                .show_undo_toast(format!("Created file {}", value.trim()));
                             ctrl.state.trigger_load_visible();
                         }
                         Err(e) => ctrl.state.show_toast(e),
@@ -2031,12 +2495,16 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
     }
     if ctrl_down && vk == b'L' as u16 {
         ctrl.state.input_mode = InputMode::AddressBar;
-        ctrl.state.input_buf = ctrl.state.active().path.display().to_string();
+        let p_str = ctrl.state.active().path.display().to_string();
+        ctrl.state.input_edit.set_all(p_str.clone());
+        ctrl.state.input_buf = p_str;
         return true;
     }
     if ctrl_down && shift_down && vk == b'F' as u16 {
         ctrl.state.input_mode = InputMode::RecursiveSearch;
-        ctrl.state.input_buf = ctrl.state.active().search_query.clone();
+        let q = ctrl.state.active().search_query.clone();
+        ctrl.state.input_edit.set_all(q.clone());
+        ctrl.state.input_buf = q;
         return true;
     }
     if ctrl_down && shift_down && vk == b'B' as u16 {
@@ -2045,7 +2513,9 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
     }
     if ctrl_down && vk == b'F' as u16 {
         ctrl.state.input_mode = InputMode::FilterBox;
-        ctrl.state.input_buf = ctrl.state.active().filter_text.clone();
+        let f = ctrl.state.active().filter_text.clone();
+        ctrl.state.input_edit.set_end(f.clone());
+        ctrl.state.input_buf = f;
         return true;
     }
     if ctrl_down && vk == b'H' as u16 {
@@ -2249,8 +2719,14 @@ fn handle_char(ctrl: &mut WindowController, ch: char) -> bool {
         return true;
     }
 
+    if ctrl.state.preview_find_open {
+        ctrl.state.preview_find_edit.insert_char(ch);
+        return true;
+    }
+
     if ctrl.state.input_mode != InputMode::None {
-        ctrl.state.input_buf.push(ch);
+        ctrl.state.input_edit.insert_char(ch);
+        ctrl.state.input_buf = ctrl.state.input_edit.buf.clone();
         if ctrl.state.input_mode == InputMode::FilterBox {
             ctrl.state.active_mut().filter_text = ctrl.state.input_buf.clone();
             ctrl.state.active_mut().rebuild_filter();
@@ -2261,8 +2737,29 @@ fn handle_char(ctrl: &mut WindowController, ch: char) -> bool {
 
     if ch == '/' {
         ctrl.state.input_mode = InputMode::FilterBox;
-        ctrl.state.input_buf = ctrl.state.active().filter_text.clone();
+        let f = ctrl.state.active().filter_text.clone();
+        ctrl.state.input_edit.set_end(f.clone());
+        ctrl.state.input_buf = f;
         return true;
+    }
+
+    if ch == '?' {
+        ctrl.state.tool_modal = ToolModal::Shortcuts;
+        return true;
+    }
+
+    if ch == 'r' || ch == 'R' {
+        let is_zoomable = ctrl.state.preview_data.as_ref().is_some_and(|p| {
+            matches!(
+                p.content,
+                snappy_preview::PreviewContent::PdfDocument { .. }
+                    | snappy_preview::PreviewContent::Image { .. }
+            )
+        });
+        if is_zoomable && ctrl.state.config.show_preview_panel {
+            ctrl.state.rotate_preview_90();
+            return true;
+        }
     }
 
     if ch == '[' {
@@ -2277,6 +2774,12 @@ fn handle_char(ctrl: &mut WindowController, ch: char) -> bool {
         let canvas_h = (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0);
         ctrl.state
             .preview_step_pdf_page(1, layout.preview_body.w, canvas_h);
+        return true;
+    }
+
+    if ch.is_alphanumeric() || ch == '.' || ch == '_' || ch == '-' || ch == ' ' {
+        let layout = ctrl.state.compute_layout();
+        ctrl.state.typeahead_jump(ch, &layout);
         return true;
     }
 

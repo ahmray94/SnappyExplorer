@@ -67,6 +67,7 @@ pub struct D2dContext {
     pub pdf_page_order: VecDeque<(u64, usize)>,
     pub thumb_bitmaps: HashMap<PathBuf, ID2D1Bitmap>,
     pub thumb_order: VecDeque<PathBuf>,
+    pub font_scale: f32,
 
     pub font_ui: IDWriteTextFormat,
     pub font_ui_right: IDWriteTextFormat,
@@ -226,6 +227,7 @@ impl D2dContext {
                 pdf_page_order: VecDeque::new(),
                 thumb_bitmaps: HashMap::new(),
                 thumb_order: VecDeque::new(),
+                font_scale: 1.0,
                 font_ui,
                 font_ui_right,
                 font_ui_center,
@@ -284,6 +286,66 @@ impl D2dContext {
             self.syn_brushes = Some(syn_arr);
         }
         Ok(())
+    }
+
+    pub fn set_font_scale(&mut self, scale: f32) -> Result<(), String> {
+        let s = scale.clamp(0.9, 1.3);
+        if (s - self.font_scale).abs() < 0.01 {
+            return Ok(());
+        }
+        unsafe {
+            let ui_family = "Segoe UI";
+            let mono_family = "Cascadia Code";
+            self.font_ui = create_format(&self.dwrite_factory, ui_family, 13.5 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
+            self.font_ui_right = create_format(&self.dwrite_factory, ui_family, 13.0 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
+            self.font_ui_center = create_format(&self.dwrite_factory, ui_family, 13.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
+            self.font_ui_bold = create_format(&self.dwrite_factory, ui_family, 13.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
+            self.font_small = create_format(&self.dwrite_factory, ui_family, 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
+            self.font_small_right = create_format(&self.dwrite_factory, ui_family, 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
+            self.font_grid_label = create_format(&self.dwrite_factory, ui_family, 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true)?;
+            self.font_title = create_format(&self.dwrite_factory, ui_family, 15.0 * s, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
+            self.font_doc_wrap = create_format(&self.dwrite_factory, ui_family, 13.0 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true)?;
+            self.font_mono_wrap = create_format(&self.dwrite_factory, mono_family, 12.0 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true)?;
+            self.font_mono_line = create_format(&self.dwrite_factory, mono_family, 12.0 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
+        }
+        self.font_scale = s;
+        Ok(())
+    }
+
+    pub fn draw_bitmap_rotated(&self, bmp: &ID2D1Bitmap, rect: RectF, rotation_deg: i32) {
+        let deg = ((rotation_deg % 360) + 360) % 360;
+        if deg == 0 {
+            self.draw_bitmap(bmp, rect);
+            return;
+        }
+        let Some(rt) = &self.target else {
+            return;
+        };
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let rad = (deg as f32).to_radians();
+        let cos = rad.cos();
+        let sin = rad.sin();
+        let mat = windows::Foundation::Numerics::Matrix3x2 {
+            M11: cos,
+            M12: sin,
+            M21: -sin,
+            M22: cos,
+            M31: cx - cx * cos + cy * sin,
+            M32: cy - cx * sin - cy * cos,
+        };
+        let identity = windows::Foundation::Numerics::Matrix3x2::identity();
+        unsafe {
+            rt.SetTransform(&mat);
+            rt.DrawBitmap(
+                bmp,
+                Some(&to_d2d_rect(rect)),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+            rt.SetTransform(&identity);
+        }
     }
 
     pub fn sync_syntax_palette(&self, pal: &ThemePalette) {

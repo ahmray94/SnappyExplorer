@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use snappy_archive::{ArchiveJob, ArchiveWorker};
 use snappy_core::{
     sort_entries, split_breadcrumbs, AppConfig, DriveInfo, FileEntry, FolderFormat, QuickIcon,
     QuickPlace, SortColumn, SortDirection, ThemeMode, ThemePalette, ViewMode,
@@ -27,6 +28,7 @@ use snappy_transfer::{TransferKind, TransferStatus, TransferWorker};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+use crate::input_edit::TextEditState;
 use crate::layout::{RectF, UiLayout, GRID_CELL_H, GRID_PAD, ROW_H};
 use crate::palette::PaletteState;
 
@@ -41,6 +43,7 @@ pub const WM_APP_SIZES_DONE: u32 = 0x8008;
 pub const WM_APP_TOOL_DONE: u32 = 0x8009;
 pub const WM_APP_TRANSFER_EVENT: u32 = 0x800A;
 pub const WM_APP_GIT_DONE: u32 = 0x800B;
+pub const WM_APP_ARCHIVE_DONE: u32 = 0x800C;
 
 #[derive(Debug, Clone)]
 pub enum UndoOp {
@@ -131,6 +134,8 @@ pub enum ToolModal {
         report: Option<RuleRunReport>,
         scroll_y: f32,
     },
+    Settings,
+    Shortcuts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +168,11 @@ pub enum ContextAction {
     OpenTerminal,
     RevealInExplorer,
     ClassicShellMenu,
+    PinToSidebar,
+    UnpinFromSidebar(usize),
+    DuplicateTab(usize),
+    CloseTab(usize),
+    CloseOtherTabs(usize),
     Properties,
     NewFolder,
     NewFile,
@@ -307,6 +317,14 @@ pub enum DragMode {
         paths: Vec<PathBuf>,
         current_x: f32,
         current_y: f32,
+    },
+    MarqueeSelect {
+        pane: PaneId,
+        start_x: f32,
+        start_y: f32,
+        current_x: f32,
+        current_y: f32,
+        additive: bool,
     },
 }
 
@@ -551,6 +569,7 @@ pub struct AppState {
 
     pub hover_row: Option<(PaneId, usize)>,
     pub hover_place: Option<usize>,
+    pub hover_pinned: Option<usize>,
     pub hover_drive: Option<usize>,
     pub hover_tab: Option<usize>,
     pub hover_col_header: Option<(PaneId, usize)>,
@@ -560,6 +579,18 @@ pub struct AppState {
     pub drag_mode: DragMode,
     pub context_menu: Option<ContextMenu>,
     pub toast: Option<(String, Instant)>,
+    pub toast_undoable: bool,
+    pub input_edit: TextEditState,
+    pub typeahead_buf: String,
+    pub typeahead_at: Instant,
+
+    pub preview_rotation_deg: i32,
+    pub preview_fit_page: bool,
+    pub preview_find_open: bool,
+    pub preview_find_edit: TextEditState,
+    pub preview_find_match_idx: usize,
+
+    pub archive_worker: ArchiveWorker,
 
     pub ram_mb: f64,
     pub last_render_ms: f64,
@@ -697,6 +728,7 @@ impl AppState {
             cmd_palette: PaletteState::default(),
             hover_row: None,
             hover_place: None,
+            hover_pinned: None,
             hover_drive: None,
             hover_tab: None,
             hover_col_header: None,
@@ -705,6 +737,18 @@ impl AppState {
             drag_mode: DragMode::None,
             context_menu: None,
             toast: None,
+            toast_undoable: false,
+            input_edit: TextEditState::new(),
+            typeahead_buf: String::new(),
+            typeahead_at: Instant::now(),
+
+            preview_rotation_deg: 0,
+            preview_fit_page: false,
+            preview_find_open: false,
+            preview_find_edit: TextEditState::new(),
+            preview_find_match_idx: 0,
+
+            archive_worker: ArchiveWorker::spawn(),
             ram_mb: snappy_shell::current_process_ram_mb(),
             last_render_ms: 0.0,
             update_worker: None,
@@ -789,7 +833,11 @@ impl AppState {
                     } else {
                         ""
                     };
-                    self.show_toast(format!("Transfer complete: {} file(s){v}", j.files_done));
+                    if !j.moved_pairs.is_empty() {
+                        self.show_undo_toast(format!("Moved {} file(s){v}", j.files_done));
+                    } else {
+                        self.show_toast(format!("Transfer complete: {} file(s){v}", j.files_done));
+                    }
                 } else if j.status == TransferStatus::Failed {
                     self.show_toast(
                         j.error
@@ -1069,13 +1117,25 @@ impl AppState {
                 return;
             };
 
-        match snappy_archive::extract_archive(&archive_path, &dest_dir, inner_prefix.as_deref()) {
-            Ok(n) => {
-                self.show_toast(format!("Extracted {n} file(s) → {}", dest_dir.display()));
-                self.trigger_load_visible();
-            }
-            Err(e) => self.show_toast(format!("Extract failed: {e}")),
-        }
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.show_toast("Extracting archive in background…");
+        self.archive_worker.submit(ArchiveJob::Extract {
+            archive: archive_path,
+            dest_dir,
+            inner_prefix,
+            notify: Box::new(move || {
+                if hwnd_raw != 0 {
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_ARCHIVE_DONE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            }),
+        });
     }
 
     pub fn compress_selected_to_zip(&mut self) {
@@ -1108,17 +1168,24 @@ impl AppState {
             dest_zip = dir.join(format!("{base_stem} ({i}).zip"));
             i += 1;
         }
-        match snappy_archive::compress_to_zip(&sources, &dest_zip) {
-            Ok(n) => {
-                let name = dest_zip
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.show_toast(format!("Created {name} ({n} file(s))"));
-                self.trigger_load_visible();
-            }
-            Err(e) => self.show_toast(format!("ZIP failed: {e}")),
-        }
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.show_toast("Compressing to ZIP in background…");
+        self.archive_worker.submit(ArchiveJob::CompressZip {
+            sources,
+            dest_zip,
+            notify: Box::new(move || {
+                if hwnd_raw != 0 {
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_ARCHIVE_DONE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            }),
+        });
     }
 
     pub fn run_media_action(&mut self, fmt: snappy_tools::ImageTargetFormat, max_dim: Option<u32>) {
@@ -1481,6 +1548,7 @@ impl AppState {
             self.tabs.len(),
             &labels,
             self.places.len(),
+            self.config.pinned_paths.len(),
             self.drives.len(),
             self.config.show_sidebar,
             self.config.sidebar_width,
@@ -1684,16 +1752,148 @@ impl AppState {
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now()));
+        self.toast_undoable = false;
+    }
+
+    pub fn show_undo_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+        self.toast_undoable = true;
     }
 
     pub fn expire_toast(&mut self) -> bool {
         if let Some((_, at)) = &self.toast {
-            if at.elapsed() >= Duration::from_secs(3) {
+            let dur = if self.toast_undoable {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(3)
+            };
+            if at.elapsed() >= dur {
                 self.toast = None;
+                self.toast_undoable = false;
                 return true;
             }
         }
         false
+    }
+
+    pub fn drain_archive_events(&mut self) -> bool {
+        let mut updated = false;
+        while let Some(ev) = self.archive_worker.try_recv() {
+            self.show_toast(ev.summary);
+            if ev.ok {
+                self.trigger_load_visible();
+            }
+            updated = true;
+        }
+        updated
+    }
+
+    pub fn rotate_preview_90(&mut self) {
+        self.preview_rotation_deg = (self.preview_rotation_deg + 90) % 360;
+    }
+
+    pub fn toggle_preview_fit(&mut self) {
+        self.preview_fit_page = !self.preview_fit_page;
+        self.preview_pan_x = 0.0;
+        self.preview_pan_y = 0.0;
+        self.show_toast(if self.preview_fit_page {
+            "Preview: Fit to Page"
+        } else {
+            "Preview: Fit to Width"
+        });
+    }
+
+    pub fn typeahead_jump(&mut self, ch: char, layout: &UiLayout) {
+        if self.typeahead_at.elapsed() > Duration::from_millis(1100) {
+            self.typeahead_buf.clear();
+        }
+        self.typeahead_at = Instant::now();
+        self.typeahead_buf.push(ch.to_ascii_lowercase());
+
+        let q = self.typeahead_buf.clone();
+        let mode = self.config.view_mode;
+        let pl = match self.active_pane {
+            PaneId::Primary => &layout.primary_pane,
+            PaneId::Secondary => layout.secondary_pane.as_ref().unwrap_or(&layout.primary_pane),
+        };
+        let cols = if mode == ViewMode::Grid { pl.grid_cols() } else { 1 };
+        let vp_h = pl.viewport.h;
+
+        let tab = self.active_mut();
+        let found = tab
+            .filtered
+            .iter()
+            .position(|&idx| tab.entries.get(idx).is_some_and(|e| e.name_lower.starts_with(&q)))
+            .or_else(|| {
+                tab.filtered
+                    .iter()
+                    .position(|&idx| tab.entries.get(idx).is_some_and(|e| e.name_lower.contains(&q)))
+            });
+        if let Some(row) = found {
+            tab.focused_row = Some(row);
+            tab.anchor_row = Some(row);
+            tab.selected.clear();
+            if let Some(&idx) = tab.filtered.get(row) {
+                tab.selected.insert(idx);
+            }
+            tab.ensure_item_visible(row, mode, cols, vp_h);
+            self.request_preview_for_focused();
+        }
+    }
+
+    pub fn open_tab_context_menu(&mut self, tab_idx: usize, x: f32, y: f32) {
+        let mut items = vec![ContextMenuItem {
+            label: "Duplicate Tab",
+            shortcut: "",
+            action: ContextAction::DuplicateTab(tab_idx),
+            danger: false,
+            separator_before: false,
+        }];
+        if self.tabs.len() > 1 {
+            items.push(ContextMenuItem {
+                label: "Close Tab",
+                shortcut: "Ctrl+W",
+                action: ContextAction::CloseTab(tab_idx),
+                danger: false,
+                separator_before: false,
+            });
+            items.push(ContextMenuItem {
+                label: "Close Other Tabs",
+                shortcut: "",
+                action: ContextAction::CloseOtherTabs(tab_idx),
+                danger: false,
+                separator_before: false,
+            });
+        }
+        let width = 188.0;
+        let mut menu = ContextMenu {
+            x,
+            y,
+            width,
+            items,
+            hovered: None,
+        };
+        if menu.x + width > self.width - 8.0 {
+            menu.x = (self.width - width - 8.0).max(8.0);
+        }
+        self.context_menu = Some(menu);
+    }
+
+    pub fn open_pinned_context_menu(&mut self, pinned_idx: usize, x: f32, y: f32) {
+        let items = vec![ContextMenuItem {
+            label: "Unpin from Sidebar",
+            shortcut: "",
+            action: ContextAction::UnpinFromSidebar(pinned_idx),
+            danger: true,
+            separator_before: false,
+        }];
+        self.context_menu = Some(ContextMenu {
+            x,
+            y,
+            width: 196.0,
+            items,
+            hovered: None,
+        });
     }
 
     pub fn trigger_load_pane(&mut self, pane: PaneId) {
@@ -1867,6 +2067,9 @@ impl AppState {
         if !is_virtual && !target.exists() {
             self.show_toast(format!("Path not found: {}", target.display()));
             return;
+        }
+        if !is_virtual {
+            self.config.record_recent_folder(&target);
         }
         let saved_fmt = self.config.get_folder_format(&target);
         if let Some(fmt) = saved_fmt {
@@ -2071,6 +2274,8 @@ impl AppState {
         self.preview_pdf_page = 0;
         self.preview_pdf_total_h = 0.0;
         self.preview_zoom = 1.0;
+        self.preview_rotation_deg = 0;
+        self.preview_find_match_idx = 0;
         self.preview_pan_x = 0.0;
         self.preview_pan_y = 0.0;
         self.pdf_pages_ready.clear();
@@ -2559,6 +2764,19 @@ impl AppState {
                     label: "Resize (Max 1920px)",
                     shortcut: "",
                     action: ContextAction::ResizeImage1920,
+                    danger: false,
+                    separator_before: false,
+                });
+            }
+            let focused_is_dir = self
+                .active()
+                .focused_entry()
+                .is_some_and(|e| e.is_dir && snappy_archive::parse_virtual_path(&e.path).is_none());
+            if focused_is_dir {
+                items.push(ContextMenuItem {
+                    label: "Pin / Unpin to Sidebar",
+                    shortcut: "",
+                    action: ContextAction::PinToSidebar,
                     danger: false,
                     separator_before: false,
                 });

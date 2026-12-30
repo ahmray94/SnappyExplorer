@@ -161,6 +161,8 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         ToolModal::FolderRules { .. } => {
             format!("Automated Folder Rules  •  {} rule(s)", state.rule_store.rules.len())
         }
+        ToolModal::Settings => "Settings & Preferences  (Ctrl+,)".to_string(),
+        ToolModal::Shortcuts => "Keyboard Shortcuts  (F1 / ?)".to_string(),
     };
 
     d2d.draw_text(
@@ -602,6 +604,12 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                 }
             }
         }
+        ToolModal::Settings => {
+            crate::settings_modal::draw_settings_modal(d2d, state, layout, m);
+        }
+        ToolModal::Shortcuts => {
+            crate::settings_modal::draw_shortcuts_modal(d2d, state, m);
+        }
     }
 }
 
@@ -688,22 +696,35 @@ pub fn handle_modal_wheel(state: &mut AppState, delta: f32) {
     match &mut state.tool_modal {
         ToolModal::BatchRename { scroll_y, .. }
         | ToolModal::Duplicates { scroll_y, .. }
-        | ToolModal::FolderDiff { scroll_y, .. } => {
+        | ToolModal::FolderDiff { scroll_y, .. }
+        | ToolModal::FolderRules { scroll_y, .. } => {
             *scroll_y = (*scroll_y - delta * 64.0).max(0.0);
         }
         _ => {}
     }
 }
 
-pub fn handle_modal_click(state: &mut AppState, hwnd: HWND, layout: &UiLayout, x: f32, y: f32) {
+pub fn handle_modal_click(
+    state: &mut AppState,
+    d2d: &mut D2dContext,
+    hwnd: HWND,
+    layout: &UiLayout,
+    x: f32,
+    y: f32,
+) {
     let m = modal_rect(layout);
     if !m.contains(x, y) || close_btn_rect(m).contains(x, y) {
         state.close_tool_modal();
         return;
     }
 
+    if matches!(state.tool_modal, ToolModal::Settings) {
+        crate::settings_modal::handle_settings_click(state, d2d, hwnd, m, x, y);
+        return;
+    }
+
     match &mut state.tool_modal {
-        ToolModal::None => {}
+        ToolModal::None | ToolModal::Settings | ToolModal::Shortcuts => {}
         ToolModal::BatchRename {
             rule,
             active_field,

@@ -1,7 +1,9 @@
 pub mod d2d;
+pub mod input_edit;
 pub mod layout;
 pub mod palette;
 pub mod render;
+pub mod settings_modal;
 pub mod state;
 pub mod tool_modal;
 pub mod transfer_ui;

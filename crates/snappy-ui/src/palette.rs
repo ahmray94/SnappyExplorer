@@ -31,6 +31,15 @@ pub enum PaletteAction {
     OpenFolderRules,
     RunFolderRulesNow,
     RevealInExplorer,
+    OpenSettings,
+    OpenShortcuts,
+    TogglePinFolder,
+    DuplicateTab,
+    CloseOtherTabs,
+    CopyPreviewText,
+    TogglePreviewFind,
+    RotatePreview,
+    TogglePreviewFit,
     RecursiveSearch,
     ToggleFlatView,
     ToggleFolderSizes,
@@ -266,6 +275,60 @@ impl PaletteState {
                 "Tools",
                 "",
                 PaletteAction::RunFolderRulesNow,
+            ),
+            PaletteEntry::new(
+                "Open Settings & Preferences…",
+                "App",
+                "Ctrl+,",
+                PaletteAction::OpenSettings,
+            ),
+            PaletteEntry::new(
+                "Keyboard Shortcuts Cheatsheet",
+                "App",
+                "F1 / ?",
+                PaletteAction::OpenShortcuts,
+            ),
+            PaletteEntry::new(
+                "Pin / Unpin Current Folder to Sidebar",
+                "Navigation",
+                "",
+                PaletteAction::TogglePinFolder,
+            ),
+            PaletteEntry::new(
+                "Duplicate Current Tab",
+                "Tabs",
+                "",
+                PaletteAction::DuplicateTab,
+            ),
+            PaletteEntry::new(
+                "Close Other Tabs",
+                "Tabs",
+                "",
+                PaletteAction::CloseOtherTabs,
+            ),
+            PaletteEntry::new(
+                "Copy Preview Text to Clipboard",
+                "Preview",
+                "",
+                PaletteAction::CopyPreviewText,
+            ),
+            PaletteEntry::new(
+                "Find in Preview",
+                "Preview",
+                "",
+                PaletteAction::TogglePreviewFind,
+            ),
+            PaletteEntry::new(
+                "Rotate Preview 90° (Image / PDF)",
+                "Preview",
+                "R",
+                PaletteAction::RotatePreview,
+            ),
+            PaletteEntry::new(
+                "Toggle Fit-to-Width / Fit-to-Page Preview",
+                "Preview",
+                "",
+                PaletteAction::TogglePreviewFit,
             ),
             PaletteEntry::new(
                 "Reveal Selected in Windows Explorer",
@@ -511,6 +574,29 @@ impl PaletteState {
             ));
         }
 
+        self.entries = entries;
+        self.query.clear();
+        self.selected = 0;
+        self.hover = None;
+        self.open = true;
+        self.rebuild_filter();
+    }
+
+    pub fn open_recent_folders(&mut self, recent: &[PathBuf]) {
+        let mut entries = Vec::with_capacity(recent.len());
+        for p in recent {
+            let label = p
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| p.display().to_string());
+            entries.push(PaletteEntry::new(
+                format!("{label}   —   {}", p.display()),
+                "Recent",
+                "",
+                PaletteAction::JumpTo(p.clone()),
+            ));
+        }
         self.entries = entries;
         self.query.clear();
         self.selected = 0;

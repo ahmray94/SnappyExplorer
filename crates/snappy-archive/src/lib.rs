@@ -4,6 +4,9 @@ use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
 mod tar_reader;
+pub mod worker;
+
+pub use worker::{ArchiveEvent, ArchiveJob, ArchiveWorker};
 
 use flate2::read::GzDecoder;
 use snappy_core::{FileEntry, FileKind, VfsProvider};

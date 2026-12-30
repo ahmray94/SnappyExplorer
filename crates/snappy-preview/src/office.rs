@@ -110,6 +110,118 @@ pub fn preview_xlsx(path: &Path) -> Result<(String, String), String> {
     Ok((badge, table))
 }
 
+/// Parses Sheet 1 of an `.xlsx`/`.xlsm` workbook directly into structured `(headers, rows)`
+/// for sticky-header table rendering inside the preview panel.
+pub fn preview_xlsx_table(path: &Path) -> Result<(String, crate::engine::PreviewContent), String> {
+    let file = File::open(path).map_err(|e| format!("Cannot open XLSX: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid XLSX archive: {e}"))?;
+
+    let mut shared_strings = Vec::new();
+    if let Ok(mut ss) = archive.by_name("xl/sharedStrings.xml") {
+        let mut xml = String::new();
+        let _ = ss.by_ref().take(4 * 1024 * 1024).read_to_string(&mut xml);
+        shared_strings = extract_xlsx_shared_strings(&xml);
+    }
+
+    let mut sheet_xml = String::new();
+    if let Ok(mut s1) = archive.by_name("xl/worksheets/sheet1.xml") {
+        let _ = s1.by_ref().take(2 * 1024 * 1024).read_to_string(&mut sheet_xml);
+    } else {
+        return Err("XLSX missing xl/worksheets/sheet1.xml".to_string());
+    }
+
+    let mut rows = extract_xlsx_rows(&sheet_xml, &shared_strings, crate::rich::MAX_TABLE_ROWS + 1);
+    if rows.is_empty() {
+        return Ok((
+            "Excel Workbook  •  Empty Sheet 1".to_string(),
+            crate::engine::PreviewContent::Text {
+                body: "(Empty worksheet)".to_string(),
+                monospace: true,
+            },
+        ));
+    }
+    let max_cols = rows
+        .iter()
+        .map(|r| r.len())
+        .max()
+        .unwrap_or(1)
+        .clamp(1, crate::rich::MAX_TABLE_COLS);
+    let mut headers = rows.remove(0);
+    headers.truncate(max_cols);
+    headers.resize(max_cols, String::new());
+    for r in &mut rows {
+        r.truncate(max_cols);
+        r.resize(max_cols, String::new());
+    }
+    let sheet_note = format!("Sheet 1  •  {} rows × {max_cols} cols", rows.len());
+    let badge = format!("Excel Workbook  •  {sheet_note}");
+    Ok((
+        badge,
+        crate::engine::PreviewContent::Table {
+            headers,
+            rows,
+            sheet_note,
+        },
+    ))
+}
+
+fn extract_xlsx_rows(xml: &str, shared: &[String], max_rows: usize) -> Vec<Vec<String>> {
+    let mut rows_out = Vec::new();
+    let mut pos = 0usize;
+
+    while rows_out.len() < max_rows {
+        let Some(r_start) = xml[pos..].find("<row ") else {
+            break;
+        };
+        pos += r_start;
+        let Some(r_end) = xml[pos..].find("</row>") else {
+            break;
+        };
+        let row_xml = &xml[pos..pos + r_end];
+        pos += r_end + 6;
+
+        let mut cells = Vec::new();
+        let mut cpos = 0usize;
+        while let Some(c_start) = row_xml[cpos..].find("<c ") {
+            cpos += c_start;
+            let Some(c_gt) = row_xml[cpos..].find('>') else {
+                break;
+            };
+            let header = &row_xml[cpos..cpos + c_gt];
+            let is_shared = header.contains("t=\"s\"");
+            let is_self_closing = header.ends_with('/');
+            cpos += c_gt + 1;
+            if is_self_closing {
+                continue;
+            }
+            let Some(c_end) = row_xml[cpos..].find("</c>") else {
+                break;
+            };
+            let cell_body = &row_xml[cpos..cpos + c_end];
+            cpos += c_end + 4;
+
+            if let Some(v_start) = cell_body.find("<v>") {
+                if let Some(v_end) = cell_body[v_start + 3..].find("</v>") {
+                    let raw = &cell_body[v_start + 3..v_start + 3 + v_end];
+                    if is_shared {
+                        if let Ok(idx) = raw.parse::<usize>() {
+                            if let Some(s) = shared.get(idx) {
+                                cells.push(s.replace('\n', " "));
+                            }
+                        }
+                    } else {
+                        cells.push(decode_xml_entities(raw));
+                    }
+                }
+            }
+        }
+        if !cells.is_empty() {
+            rows_out.push(cells);
+        }
+    }
+    rows_out
+}
+
 pub fn preview_zip_listing(path: &Path) -> Result<(String, String), String> {
     let file = File::open(path).map_err(|e| format!("Cannot open ZIP: {e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid ZIP: {e}"))?;
