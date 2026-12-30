@@ -15,6 +15,7 @@ const TARGET_MAX_DIM: f32 = 1280.0;
 #[derive(Debug, Clone)]
 pub struct PdfPageBitmap {
     pub doc_gen: u64,
+    pub path: PathBuf,
     pub page_index: usize,
     pub bgra: Vec<u8>,
     pub width: u32,
@@ -80,7 +81,7 @@ pub fn open_pdf_document(
         })
         .collect();
 
-    let first_page = rasterize_page_inner(pdf, 0, doc_gen, zoom).ok();
+    let first_page = rasterize_page_inner(pdf, path, 0, doc_gen, zoom).ok();
 
     let badge = format!(
         "PDF (Visual Scroll Engine)  •  {} page{}",
@@ -107,11 +108,12 @@ pub fn rasterize_pdf_page(
 ) -> Result<PdfPageBitmap, String> {
     let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let pdf = PdfSessionCache::load_or_reuse(cache_slot, path, file_size)?;
-    rasterize_page_inner(pdf, page_index, doc_gen, zoom)
+    rasterize_page_inner(pdf, path, page_index, doc_gen, zoom)
 }
 
 fn rasterize_page_inner(
     pdf: &Pdf,
+    path: &Path,
     page_index: usize,
     doc_gen: u64,
     zoom: f32,
@@ -160,6 +162,7 @@ fn rasterize_page_inner(
 
     Ok(PdfPageBitmap {
         doc_gen,
+        path: path.to_path_buf(),
         page_index,
         bgra,
         width: w,

@@ -49,6 +49,7 @@ impl PreviewWorker {
             .spawn(move || {
                 let mut pdf_cache: Option<PdfSessionCache> = None;
                 let mut active_doc_gen: u64 = 0;
+                let mut active_doc_path: Option<PathBuf> = None;
                 let mut page_queue: VecDeque<(u64, PathBuf, usize, f32, Option<Box<dyn Fn() + Send + 'static>>)> =
                     VecDeque::new();
 
@@ -70,7 +71,10 @@ impl PreviewWorker {
 
                     if let Some((generation, path, zoom, notify)) = pending_open {
                         active_doc_gen = generation;
-                        page_queue.retain(|(dg, _, _, _, _)| *dg == active_doc_gen);
+                        active_doc_path = Some(path.clone());
+                        page_queue.retain(|(dg, p, _, _, _)| {
+                            *dg == active_doc_gen && p == &path
+                        });
 
                         let data =
                             generate_preview_with_cache(&path, generation, zoom, &mut pdf_cache);
@@ -82,7 +86,12 @@ impl PreviewWorker {
                     }
 
                     if let Some((doc_gen, path, page_index, zoom, notify)) = page_queue.pop_back() {
-                        if doc_gen != active_doc_gen {
+                        if !should_render_pdf_page(
+                            doc_gen,
+                            &path,
+                            active_doc_gen,
+                            active_doc_path.as_deref(),
+                        ) {
                             continue;
                         }
                         if let Ok(bmp) =
@@ -111,6 +120,15 @@ impl PreviewWorker {
     pub fn try_recv(&self) -> Option<PreviewEvent> {
         self.rx.try_recv().ok()
     }
+}
+
+fn should_render_pdf_page(
+    job_gen: u64,
+    job_path: &std::path::Path,
+    active_gen: u64,
+    active_path: Option<&std::path::Path>,
+) -> bool {
+    job_gen == active_gen && active_path == Some(job_path)
 }
 
 #[allow(clippy::type_complexity)]
@@ -148,5 +166,21 @@ fn route_job(
             }
             page_queue.push_back((doc_gen, path, page_index, zoom, notify));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn rejects_mismatched_path_even_with_same_generation() {
+        let a = Path::new(r"C:\Docs\a.pdf");
+        let b = Path::new(r"C:\Docs\b.pdf");
+        assert!(should_render_pdf_page(2, b, 2, Some(b)));
+        assert!(!should_render_pdf_page(2, a, 2, Some(b)));
+        assert!(!should_render_pdf_page(1, b, 2, Some(b)));
+        assert!(!should_render_pdf_page(2, b, 2, None));
     }
 }

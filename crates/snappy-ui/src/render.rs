@@ -20,12 +20,17 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
     // Upload any newly rasterized PDF pages into the bounded GPU PDF page cache.
     if state.pdf_clear_gpu_cache {
         d2d.clear_all_pdf_pages();
+        d2d.preview_bitmap = None;
         state.pdf_clear_gpu_cache = false;
     } else {
-        d2d.clear_pdf_pages_except(state.preview_gen);
+        d2d.clear_pdf_pages_except(state.preview_data_gen);
     }
+    let active_data_path = state.preview_data.as_ref().map(|p| p.meta.path.as_path());
     for page_bmp in state.pdf_pages_ready.drain(..) {
-        if page_bmp.doc_gen == state.preview_gen {
+        if page_bmp.doc_gen == state.preview_gen
+            && state.preview_data_gen == state.preview_gen
+            && active_data_path == Some(page_bmp.path.as_path())
+        {
             d2d.upload_pdf_page(
                 page_bmp.doc_gen,
                 page_bmp.page_index,
@@ -36,16 +41,18 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
         }
     }
 
-    // Ensure GPU preview bitmap is uploaded if current preview is an image.
-    if let Some(preview) = &state.preview_data {
-        if let PreviewContent::Image {
-            rgba,
-            width,
-            height,
-            ..
-        } = &preview.content
-        {
-            d2d.upload_preview_bitmap(state.preview_gen, *width, *height, rgba);
+    // Ensure GPU preview bitmap is uploaded only for the currently loaded matching generation.
+    if state.preview_data_gen == state.preview_gen {
+        if let Some(preview) = &state.preview_data {
+            if let PreviewContent::Image {
+                rgba,
+                width,
+                height,
+                ..
+            } = &preview.content
+            {
+                d2d.upload_preview_bitmap(state.preview_data_gen, *width, *height, rgba);
+            }
         }
     }
 
@@ -1506,7 +1513,7 @@ fn draw_preview_panel(
                 rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             }
             if let Some((gen, bmp)) = &d2d.preview_bitmap {
-                if *gen == state.preview_gen {
+                if *gen == state.preview_data_gen && state.preview_data_gen == state.preview_gen {
                     let pad = 12.0;
                     let max_w = (canvas.w - pad * 2.0).max(32.0);
                     let iw = (*width).max(1) as f32;
@@ -1588,10 +1595,12 @@ fn draw_preview_panel(
                 );
                 d2d.fill_rect(page_rect, [1.0, 1.0, 1.0, 1.0]);
 
-                if let Some(bmp) = d2d.get_pdf_page(state.preview_gen, page_idx) {
+                if let Some(bmp) = d2d.get_pdf_page(state.preview_data_gen, page_idx) {
                     d2d.draw_bitmap_rotated(bmp, page_rect, state.preview_rotation_deg);
                 } else {
-                    pdf_pages_to_request.push(page_idx);
+                    if !state.preview_loading && state.preview_data_gen == state.preview_gen {
+                        pdf_pages_to_request.push(page_idx);
+                    }
                     let ph_txt = format!("Rendering page {}…", page_idx + 1);
                     d2d.draw_text(
                         &ph_txt,
@@ -1605,8 +1614,12 @@ fn draw_preview_panel(
             }
 
             // Prefetch 1 page ahead smoothly while reading.
-            if last_visible_page + 1 < total_pages
-                && d2d.get_pdf_page(state.preview_gen, last_visible_page + 1).is_none()
+            if !state.preview_loading
+                && state.preview_data_gen == state.preview_gen
+                && last_visible_page + 1 < total_pages
+                && d2d
+                    .get_pdf_page(state.preview_data_gen, last_visible_page + 1)
+                    .is_none()
             {
                 pdf_pages_to_request.push(last_visible_page + 1);
             }

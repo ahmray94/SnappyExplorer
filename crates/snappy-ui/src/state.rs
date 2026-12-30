@@ -546,6 +546,8 @@ pub struct AppState {
 
     pub preview_worker: PreviewWorker,
     pub preview_gen: u64,
+    pub preview_data_gen: u64,
+    pub preview_target_path: Option<PathBuf>,
     pub preview_data: Option<PreviewData>,
     pub preview_loading: bool,
     pub preview_scroll_y: f32,
@@ -708,6 +710,8 @@ impl AppState {
             secondary_watcher: None,
             preview_worker: PreviewWorker::spawn(),
             preview_gen: 0,
+            preview_data_gen: 0,
+            preview_target_path: None,
             preview_data: None,
             preview_loading: false,
             preview_scroll_y: 0.0,
@@ -2259,18 +2263,26 @@ impl AppState {
         }
         let target = self.active().focused_entry().map(|e| e.path.clone());
         let Some(path) = target else {
+            self.preview_gen = self.preview_gen.wrapping_add(1);
+            self.preview_data_gen = 0;
+            self.preview_target_path = None;
             self.preview_data = None;
             self.preview_loading = false;
             self.preview_pdf_page = 0;
+            self.preview_pdf_total_h = 0.0;
+            self.pdf_pages_ready.clear();
+            self.pdf_pages_requested.clear();
+            self.pdf_clear_gpu_cache = true;
             return;
         };
 
-        if let Some(existing) = &self.preview_data {
-            if existing.meta.path == path {
-                return;
-            }
+        if self.preview_target_path.as_ref() == Some(&path) {
+            return;
         }
 
+        self.preview_target_path = Some(path.clone());
+        self.preview_data = None;
+        self.preview_data_gen = 0;
         self.preview_pdf_page = 0;
         self.preview_pdf_total_h = 0.0;
         self.preview_zoom = 1.0;
@@ -2377,7 +2389,10 @@ impl AppState {
     }
 
     pub fn request_pdf_page_if_needed(&mut self, page_index: usize) {
-        let doc_gen = self.preview_gen;
+        if self.preview_loading || self.preview_data_gen != self.preview_gen {
+            return;
+        }
+        let doc_gen = self.preview_data_gen;
         let key = (doc_gen, page_index);
         if self.pdf_pages_requested.contains(&key) {
             return;
@@ -2385,6 +2400,9 @@ impl AppState {
         let Some(path) = self.preview_data.as_ref().map(|p| p.meta.path.clone()) else {
             return;
         };
+        if self.preview_target_path.as_deref() != Some(path.as_path()) {
+            return;
+        }
         self.pdf_pages_requested.insert(key);
         let hwnd_raw = self.hwnd.0 as isize;
         self.preview_worker.send(PreviewJob::RenderPdfPage {
@@ -2550,16 +2568,21 @@ impl AppState {
         while let Some(ev) = self.preview_worker.try_recv() {
             match ev {
                 PreviewEvent::FileLoaded { generation, mut data } => {
-                    if generation == self.preview_gen {
+                    let target_matches =
+                        self.preview_target_path.as_deref() == Some(data.meta.path.as_path());
+                    if generation == self.preview_gen && target_matches {
                         if let PreviewContent::PdfDocument {
                             ref mut first_page, ..
                         } = data.content
                         {
                             if let Some(fp) = first_page.take() {
-                                self.pdf_pages_requested.insert((fp.doc_gen, fp.page_index));
-                                self.pdf_pages_ready.push(fp);
+                                if fp.doc_gen == generation && fp.path == data.meta.path {
+                                    self.pdf_pages_requested.insert((fp.doc_gen, fp.page_index));
+                                    self.pdf_pages_ready.push(fp);
+                                }
                             }
                         }
+                        self.preview_data_gen = generation;
                         self.preview_data = Some(data);
                         self.preview_loading = false;
                         self.preview_scroll_y = 0.0;
@@ -2568,7 +2591,13 @@ impl AppState {
                     }
                 }
                 PreviewEvent::PdfPageReady(bmp) => {
-                    if bmp.doc_gen == self.preview_gen {
+                    let matches_active = bmp.doc_gen == self.preview_gen
+                        && self.preview_data_gen == self.preview_gen
+                        && self
+                            .preview_data
+                            .as_ref()
+                            .is_some_and(|d| d.meta.path == bmp.path);
+                    if matches_active {
                         self.pdf_pages_ready.push(bmp);
                         updated = true;
                     }
