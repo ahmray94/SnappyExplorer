@@ -104,7 +104,10 @@ fn apply_win11_dwm(hwnd: HWND, mode: ThemeMode) {
     }
 }
 
-pub fn run_main_window(initial_path: Option<PathBuf>) -> Result<(), String> {
+pub fn run_main_window(
+    initial_path: Option<PathBuf>,
+    force_new_instance: bool,
+) -> Result<(), String> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -112,7 +115,8 @@ pub fn run_main_window(initial_path: Option<PathBuf>) -> Result<(), String> {
 
     let d2d = D2dContext::new()?;
     let state = AppState::new(initial_path.clone());
-    if state.config.single_instance
+    if !force_new_instance
+        && state.config.single_instance
         && snappy_shell::try_forward_to_existing_instance(
             "SnappyExplorerMainWindow",
             initial_path.as_deref(),
@@ -129,11 +133,16 @@ pub fn run_main_window(initial_path: Option<PathBuf>) -> Result<(), String> {
     let mut d2d = d2d;
     let _ = d2d.set_font_scale(state.config.font_scale);
 
+    let title_str = if state.is_elevated {
+        "SnappyExplorer [Administrator]"
+    } else {
+        "SnappyExplorer"
+    };
     let controller = Box::new(WindowController { d2d, state });
     let controller_ptr = Box::into_raw(controller);
 
     let class_name = wide_z("SnappyExplorerMainWindow");
-    let title = wide_z("SnappyExplorer");
+    let title = wide_z(title_str);
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -1884,6 +1893,50 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
         PaletteAction::RevealInExplorer => {
             execute_context_action(ctrl, hwnd, ContextAction::RevealInExplorer)
         }
+        PaletteAction::RestartAsAdmin => {
+            let cur = ctrl.state.active().path.clone();
+            let dir = if snappy_archive::parse_virtual_path(&cur).is_none() && cur.exists() {
+                Some(cur)
+            } else {
+                None
+            };
+            match snappy_shell::relaunch_as_administrator(dir.as_deref()) {
+                Ok(()) => unsafe {
+                    let _ = DestroyWindow(hwnd);
+                },
+                Err(e) => ctrl.state.show_toast(e),
+            }
+        }
+        PaletteAction::CheckIndexServiceStatus => match snappy_index::ping_index_service() {
+            Some((count, drives)) => ctrl.state.show_toast(format!(
+                "NTFS Index Service active: {} items indexed ({})",
+                snappy_core::format_count(count),
+                if drives.is_empty() {
+                    "indexing…".to_string()
+                } else {
+                    drives
+                }
+            )),
+            None => ctrl.state.show_toast(
+                "NTFS Index Service not running (using parallel walker). Use Ctrl+K to enable.",
+            ),
+        },
+        PaletteAction::EnableIndexService => {
+            match snappy_shell::manage_index_service_elevated(true) {
+                Ok(()) => ctrl
+                    .state
+                    .show_toast("Starting SnappyExplorerIndex service (Automatic)…"),
+                Err(e) => ctrl.state.show_toast(e),
+            }
+        }
+        PaletteAction::DisableIndexService => {
+            match snappy_shell::manage_index_service_elevated(false) {
+                Ok(()) => ctrl
+                    .state
+                    .show_toast("Stopping SnappyExplorerIndex service (Manual)…"),
+                Err(e) => ctrl.state.show_toast(e),
+            }
+        }
         PaletteAction::OpenSettings => ctrl.state.tool_modal = ToolModal::Settings,
         PaletteAction::OpenShortcuts => ctrl.state.tool_modal = ToolModal::Shortcuts,
         PaletteAction::TogglePinFolder => {
@@ -2322,6 +2375,7 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
                 &ctrl.state.drives,
                 ctrl.state.config.dual_pane,
                 avail,
+                ctrl.state.is_elevated,
             );
         }
         return true;

@@ -2332,22 +2332,27 @@ fn draw_status_bar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
     } else {
         ""
     };
+    let admin_prefix = if state.is_elevated {
+        "[Admin]   •   "
+    } else {
+        ""
+    };
     let left_text = if !sel.is_empty() {
         let sel_bytes: u64 = sel.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
         if sel_bytes > 0 {
             format!(
-                "{total_str}   •   {} selected ({}){branch_suffix}{transfer_suffix}   •   Ctrl+K",
+                "{admin_prefix}{total_str}   •   {} selected ({}){branch_suffix}{transfer_suffix}   •   Ctrl+K",
                 format_count(sel.len()),
                 format_bytes(sel_bytes)
             )
         } else {
             format!(
-                "{total_str}   •   {} selected{branch_suffix}{transfer_suffix}   •   Ctrl+K",
+                "{admin_prefix}{total_str}   •   {} selected{branch_suffix}{transfer_suffix}   •   Ctrl+K",
                 format_count(sel.len())
             )
         }
     } else {
-        format!("{total_str}{branch_suffix}{transfer_suffix}   •   Ctrl+K Commands")
+        format!("{admin_prefix}{total_str}{branch_suffix}{transfer_suffix}   •   Ctrl+K Commands")
     };
 
     d2d.draw_text(

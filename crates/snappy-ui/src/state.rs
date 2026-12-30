@@ -533,6 +533,7 @@ pub fn tab_title_for(path: &Path) -> String {
 
 pub struct AppState {
     pub hwnd: HWND,
+    pub is_elevated: bool,
     pub dpi: f32,
     pub width: f32,
     pub height: f32,
@@ -641,6 +642,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(initial_path: Option<PathBuf>) -> Self {
+        let is_elevated = snappy_shell::is_process_elevated();
         let mut config = AppConfig::load();
         if config.columns.len() < 4 {
             config.columns = snappy_core::default_columns();
@@ -701,6 +703,7 @@ impl AppState {
 
         Self {
             hwnd: HWND::default(),
+            is_elevated,
             dpi: 96.0,
             width: config.window_width as f32,
             height: config.window_height as f32,

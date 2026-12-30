@@ -74,11 +74,16 @@ jobs:
           $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
           .\scripts\build-release.ps1 -Version "${{ steps.meta.outputs.version }}"
 
+      - name: Generate CI-matched Winget manifests
+        shell: pwsh
+        run: |
+          .\scripts\update-winget.ps1 -Version "${{ steps.meta.outputs.version }}" -MsiPath "dist\SnappyExplorer-${{ steps.meta.outputs.version }}-x64.msi" -OutDir "dist\winget"
+
       - name: Upload workflow build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: SnappyExplorer-${{ steps.meta.outputs.tag }}-Windows-x64
-          path: dist/*
+          path: dist
 
       - name: Sync version tag on branch push
         if: github.ref == 'refs/heads/main'
@@ -100,13 +105,16 @@ jobs:
             dist/SnappyExplorer-*-x64.msi
             dist/SnappyExplorer-*-x64-portable.zip
             dist/SHA256SUMS.txt
+            dist/winget/ahmray94.SnappyExplorer*.yaml
           body: |
             ## SnappyExplorer ${{ steps.meta.outputs.tag }} for Windows 11 (x64)
 
             ### Downloads
             - **Windows Installer (`.msi`)** — Standard per-machine Windows Installer (`Program Files\SnappyExplorer`, Start Menu & Desktop shortcuts, `Open in SnappyExplorer` folder context menu, seamless in-place upgrades & clean uninstall).
+              - Includes the optional **`SnappyExplorerIndex`** instant NTFS search service installed as **Manual (Demand)** — uses **0 MB RAM / 0% CPU** unless explicitly enabled from the Command Palette (`Ctrl+K`).
             - **Portable Archive (`.zip`)** — Zero-install portable edition (`portable.flag` included; keeps settings next to the executable).
             - **`SHA256SUMS.txt`** — SHA-256 checksums for download verification.
+            - **`ahmray94.SnappyExplorer*.yaml`** — CI-generated Winget manifests stamped with the exact SHA-256 of the MSVC-built `.msi` asset above.
 
             ### Silent / Automated MSI Install
             ```powershell

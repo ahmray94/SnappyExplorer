@@ -14,8 +14,10 @@ pub use default_fm::{
 };
 pub use memory::current_process_ram_mb;
 pub use ops::{
-    create_empty_file, create_folder, delete_files, open_in_terminal, open_item, open_properties,
-    rename_item, reveal_in_explorer, show_classic_shell_menu, transfer_files,
+    create_empty_file, create_folder, delete_files, is_process_elevated,
+    manage_index_service_elevated, open_in_terminal, open_item, open_properties,
+    relaunch_as_administrator, rename_item, reveal_in_explorer, show_classic_shell_menu,
+    transfer_files,
 };
 pub use single_instance::{
     decode_copydata_path, try_forward_to_existing_instance, COPYDATA_OPEN_PATH,

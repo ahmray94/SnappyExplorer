@@ -341,6 +341,97 @@ pub fn show_classic_shell_menu(
     Ok(())
 }
 
+/// Returns `true` if the current process token is elevated (running as Administrator).
+pub fn is_process_elevated() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
+/// Relaunches the current SnappyExplorer executable elevated via UAC (`runas`).
+/// Passes `--new-instance` so the elevated window does not forward to the non-elevated instance.
+pub fn relaunch_as_administrator(dir: Option<&Path>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Cannot locate executable: {e}"))?;
+    let exe_w = to_wide_null(exe.as_os_str());
+    let verb_w = to_wide_null(OsStr::new("runas"));
+    let real_dir = dir.filter(|p| p.exists());
+    let args_str = match real_dir {
+        Some(p) => format!("--new-instance \"{}\"", p.display()),
+        None => "--new-instance".to_string(),
+    };
+    let args_w = to_wide_null(OsStr::new(&args_str));
+    let cwd_w = real_dir.map(|p| to_wide_null(p.as_os_str()));
+
+    let res = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(exe_w.as_ptr()),
+            PCWSTR(args_w.as_ptr()),
+            cwd_w
+                .as_ref()
+                .map(|w| PCWSTR(w.as_ptr()))
+                .unwrap_or(PCWSTR::null()),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err("Administrator launch was cancelled or blocked.".to_string())
+    }
+}
+
+/// Configures and starts (or stops and resets to manual) the optional `SnappyExplorerIndex`
+/// Windows Service via a single UAC prompt.
+pub fn manage_index_service_elevated(enable_and_start: bool) -> Result<(), String> {
+    let verb_w = to_wide_null(OsStr::new("runas"));
+    let cmd_w = to_wide_null(OsStr::new("cmd.exe"));
+    let args_str = if enable_and_start {
+        "/c sc config SnappyExplorerIndex start= auto && sc start SnappyExplorerIndex"
+    } else {
+        "/c sc stop SnappyExplorerIndex & sc config SnappyExplorerIndex start= demand"
+    };
+    let args_w = to_wide_null(OsStr::new(args_str));
+
+    let res = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(cmd_w.as_ptr()),
+            PCWSTR(args_w.as_ptr()),
+            PCWSTR::null(),
+            windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+        )
+    };
+    if (res.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err("Service elevation was cancelled or blocked.".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +441,11 @@ mod tests {
         assert!(validate_filename("notes.txt").is_ok());
         assert!(validate_filename("bad:name.txt").is_err());
         assert!(validate_filename("   ").is_err());
+    }
+
+    #[test]
+    fn detects_elevation_status_without_error() {
+        let _elevated: bool = is_process_elevated();
     }
 
     #[test]

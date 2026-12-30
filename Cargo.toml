@@ -7,6 +7,7 @@ members = [
     "crates/snappy-network",
     "crates/snappy-fs",
     "crates/snappy-index",
+    "crates/snappy-index-svc",
     "crates/snappy-shell",
     "crates/snappy-preview",
     "crates/snappy-tools",
@@ -15,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.4"
+version = "1.2.0"
 edition = "2021"
 
 [workspace.dependencies]
@@ -52,6 +53,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_DataExchange",
@@ -60,8 +62,10 @@ windows = { version = "0.58", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
+    "Win32_System_Services",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_Time",

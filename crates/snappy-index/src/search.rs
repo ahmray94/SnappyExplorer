@@ -152,6 +152,16 @@ fn run_recursive_walk(
     cancel_flag: &AtomicBool,
 ) -> (Vec<FileEntry>, usize, bool) {
     let query = parse_query(raw_query);
+
+    // Fast path: query the optional `SnappyExplorerIndex` Windows Service if active.
+    if query.content_term.is_none() {
+        if let Some(hit) =
+            crate::ipc::query_index_service(root, raw_query, mode, show_hidden, MAX_RESULTS)
+        {
+            return hit;
+        }
+    }
+
     let mut dirs = VecDeque::new();
     dirs.push_back(root.to_path_buf());
 

@@ -43,6 +43,26 @@
               KeyPath="yes" />
       </Component>
 
+      <!-- Optional instant NTFS search service (installed Manual / 0 RAM until enabled in Ctrl+K) -->
+      <Component Id="NtfsIndexService" Guid="B7F219E4-612A-4D80-8E21-6C5F93D1A007">
+        <File Id="SnappyIndexSvcExe"
+              Name="snappy-index-svc.exe"
+              Source="$(var.SvcExePath)"
+              KeyPath="yes" />
+        <ServiceInstall Id="InstallIndexService"
+                        Name="SnappyExplorerIndex"
+                        DisplayName="SnappyExplorer Instant NTFS Index Service"
+                        Description="Optional lightweight background service for instant NTFS filename search in SnappyExplorer."
+                        Type="ownProcess"
+                        Start="demand"
+                        ErrorControl="normal" />
+        <ServiceControl Id="ControlIndexService"
+                        Name="SnappyExplorerIndex"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+      </Component>
+
       <Component Id="LicenseFile" Guid="B7F219E4-612A-4D80-8E21-6C5F93D1A002">
         <File Id="LicenseTxt"
               Name="LICENSE"

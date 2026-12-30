@@ -1,0 +1,13 @@
+[package]
+name = "snappy-index-svc"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "snappy-index-svc"
+path = "src/main.rs"
+
+[dependencies]
+snappy-fs.workspace = true
+snappy-index.workspace = true
+windows.workspace = true

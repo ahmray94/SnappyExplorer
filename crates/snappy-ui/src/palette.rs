@@ -16,6 +16,10 @@ pub enum PaletteAction {
     RememberFolderFormat,
     ResetFolderFormat,
     ToggleDefaultFileManager,
+    RestartAsAdmin,
+    CheckIndexServiceStatus,
+    EnableIndexService,
+    DisableIndexService,
     Undo,
     Redo,
     ExtractHere,
@@ -124,6 +128,7 @@ impl PaletteState {
         drives: &[DriveInfo],
         dual_pane: bool,
         available_update: Option<&str>,
+        is_elevated: bool,
     ) {
         let mut entries = vec![
             PaletteEntry::new(
@@ -351,6 +356,24 @@ impl PaletteState {
                 PaletteAction::RecursiveSearch,
             ),
             PaletteEntry::new(
+                "NTFS Instant Search Service: Check Status",
+                "Search",
+                "",
+                PaletteAction::CheckIndexServiceStatus,
+            ),
+            PaletteEntry::new(
+                "NTFS Instant Search Service: Enable & Start (Admin)",
+                "Search",
+                "",
+                PaletteAction::EnableIndexService,
+            ),
+            PaletteEntry::new(
+                "NTFS Instant Search Service: Stop & Set Manual (Admin)",
+                "Search",
+                "",
+                PaletteAction::DisableIndexService,
+            ),
+            PaletteEntry::new(
                 "Toggle Flat View / Branch View",
                 "View",
                 "Ctrl+Shift+B",
@@ -573,6 +596,15 @@ impl PaletteState {
                 "Drives",
                 "",
                 PaletteAction::JumpTo(d.root.clone()),
+            ));
+        }
+
+        if !is_elevated {
+            entries.push(PaletteEntry::new(
+                "Restart SnappyExplorer as Administrator",
+                "System",
+                "",
+                PaletteAction::RestartAsAdmin,
             ));
         }
 

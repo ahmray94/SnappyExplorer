@@ -20,12 +20,13 @@ try {
     Write-Host "=== Packaging SnappyExplorer v$CleanVersion (x64) ===" -ForegroundColor Cyan
 
     if (-not $SkipBuild) {
-        Write-Host "1/4 Building optimized release binary..."
-        cargo build --release
+        Write-Host "1/4 Building optimized release binaries..."
+        cargo build --release -p snappy-app -p snappy-index-svc
         if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
     }
 
     $ExePath = Resolve-Path "target\release\snappy-explorer.exe"
+    $SvcExePath = Resolve-Path "target\release\snappy-index-svc.exe"
     $IconPath = Resolve-Path "assets\snappy-explorer.ico"
     $LicensePath = Resolve-Path "LICENSE"
     $LicenseRtf = Resolve-Path "installer\LICENSE.rtf"
@@ -52,6 +53,7 @@ try {
         -pdbtype none `
         -d "ProductVersion=$CleanVersion.0" `
         -d "ExePath=$ExePath" `
+        -d "SvcExePath=$SvcExePath" `
         -d "IconPath=$IconPath" `
         -d "LicensePath=$LicensePath" `
         -d "LicenseRtf=$LicenseRtf" `

@@ -11,6 +11,6 @@ pub mod window;
 
 use std::path::PathBuf;
 
-pub fn run_app(initial_path: Option<PathBuf>) -> Result<(), String> {
-    window::run_main_window(initial_path)
+pub fn run_app(initial_path: Option<PathBuf>, force_new_instance: bool) -> Result<(), String> {
+    window::run_main_window(initial_path, force_new_instance)
 }
