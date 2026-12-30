@@ -223,8 +223,8 @@ impl AppConfig {
         }
     }
 
-    /// Pins or unpins a folder in `pinned_paths`. Returns `true` if the folder is now pinned.
-    pub fn toggle_pinned_path(&mut self, dir: &std::path::Path) -> bool {
+    /// Pins or unpins a folder in memory without writing to disk.
+    pub fn toggle_pinned_in_memory(&mut self, dir: &std::path::Path) -> bool {
         let key = dir.to_string_lossy().to_ascii_lowercase();
         if let Some(pos) = self
             .pinned_paths
@@ -232,13 +232,19 @@ impl AppConfig {
             .position(|p| p.to_string_lossy().to_ascii_lowercase() == key)
         {
             self.pinned_paths.remove(pos);
-            self.save();
             false
         } else {
             self.pinned_paths.push(dir.to_path_buf());
-            self.save();
             true
         }
+    }
+
+    /// Pins or unpins a folder in `pinned_paths` and persists to `config.toml`.
+    /// Returns `true` if the folder is now pinned.
+    pub fn toggle_pinned_path(&mut self, dir: &std::path::Path) -> bool {
+        let pinned = self.toggle_pinned_in_memory(dir);
+        self.save();
+        pinned
     }
 }
 
@@ -257,9 +263,10 @@ mod tests {
         assert_eq!(cfg.recent_folders.len(), 2);
         assert_eq!(cfg.recent_folders[0].to_string_lossy().to_ascii_lowercase(), r"c:\alpha");
 
-        assert!(cfg.toggle_pinned_path(&a));
+        // Use pure in-memory helper so unit tests NEVER pollute real %APPDATA%\config.toml.
+        assert!(cfg.toggle_pinned_in_memory(&a));
         assert_eq!(cfg.pinned_paths.len(), 1);
-        assert!(!cfg.toggle_pinned_path(std::path::Path::new(r"c:\alpha")));
+        assert!(!cfg.toggle_pinned_in_memory(std::path::Path::new(r"c:\alpha")));
         assert!(cfg.pinned_paths.is_empty());
     }
 }

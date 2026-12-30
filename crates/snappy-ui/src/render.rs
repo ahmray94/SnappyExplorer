@@ -133,11 +133,11 @@ pub fn paint(d2d: &mut D2dContext, state: &mut AppState, layout: &UiLayout) -> b
         draw_command_palette(d2d, state, layout);
     }
 
+    crate::transfer_ui::draw_transfer_overlay(d2d, state, layout);
+
     if !matches!(state.tool_modal, crate::state::ToolModal::None) {
         crate::tool_modal::draw_tool_modal(d2d, state, layout);
     }
-
-    crate::transfer_ui::draw_transfer_overlay(d2d, state, layout);
 
     if let DragMode::FileDrag {
         paths,
@@ -2318,9 +2318,24 @@ pub fn toast_rect(layout: &UiLayout, msg: &str, undoable: bool) -> (RectF, Optio
     (rect, undo_btn)
 }
 
+pub fn toast_rect_for(state: &AppState, layout: &UiLayout, msg: &str) -> (RectF, Option<RectF>) {
+    let (mut rect, mut undo_btn) = toast_rect(layout, msg, state.toast_undoable);
+    if let Some(q) = crate::transfer_ui::queue_rect(state, layout) {
+        if rect.right() > q.x && rect.x < q.right() && rect.bottom() > q.y {
+            let new_y = (q.y - rect.h - 10.0).max(layout.toolbar.bottom() + 8.0);
+            let dy = new_y - rect.y;
+            rect.y = new_y;
+            if let Some(ref mut ub) = undo_btn {
+                ub.y += dy;
+            }
+        }
+    }
+    (rect, undo_btn)
+}
+
 fn draw_toast(d2d: &D2dContext, state: &AppState, layout: &UiLayout, msg: &str) {
     let pal = state.palette;
-    let (rect, undo_btn) = toast_rect(layout, msg, state.toast_undoable);
+    let (rect, undo_btn) = toast_rect_for(state, layout, msg);
     d2d.fill_rounded(rect, 8.0, pal.menu_bg);
     d2d.stroke_rounded(rect, 8.0, 1.0, pal.accent);
     let text_rect = if let Some(ub) = undo_btn {

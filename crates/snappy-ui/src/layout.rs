@@ -207,12 +207,12 @@ impl PaneLayout {
             }
         }
     }
-    /// Splits a pane viewport into 3 Miller columns: `(parent_col, current_col, child_col)`.
+    /// Splits a pane viewport into 3 balanced Miller columns: `(parent_col, current_col, child_col)`.
     pub fn miller_columns(&self) -> (RectF, RectF, RectF) {
         let w = self.area.w;
-        let col1_w = (w * 0.25).clamp(110.0, 260.0);
-        let col3_w = (w * 0.28).clamp(120.0, 320.0);
-        let col2_w = (w - col1_w - col3_w).max(120.0);
+        let col1_w = (w * 0.24).clamp(96.0, 240.0);
+        let col3_w = (w * 0.32).clamp(110.0, 320.0);
+        let col2_w = (w - col1_w - col3_w).max(110.0);
         let y = self.viewport.y;
         let h = self.viewport.h;
         let col3_x = self.area.x + col1_w + col2_w;
@@ -358,16 +358,30 @@ impl UiLayout {
         let addr_w = (filter_box.x - addr_x - 8.0).max(120.0);
         let address_bar = RectF::new(addr_x, by, addr_w, 28.0);
 
-        let mut crumbs = Vec::with_capacity(crumb_labels.len());
-        let mut cx = address_bar.x + 8.0;
-        for (i, label) in crumb_labels.iter().enumerate() {
-            let est_w = (label.chars().count() as f32 * 7.6 + 16.0).clamp(28.0, 160.0);
-            if cx + est_w > address_bar.right() - 8.0 {
+        // Keep TAIL breadcrumb segments so the current folder is ALWAYS visible even on deep paths.
+        let avail_w = (address_bar.w - 16.0).max(40.0);
+        let widths: Vec<f32> = crumb_labels
+            .iter()
+            .map(|l| (l.chars().count() as f32 * 7.6 + 16.0).clamp(28.0, 180.0))
+            .collect();
+        let mut start_idx = crumb_labels.len();
+        let mut used = 0.0f32;
+        for i in (0..crumb_labels.len()).rev() {
+            let sep = if start_idx == crumb_labels.len() { 0.0 } else { 10.0 };
+            let need = widths[i] + sep;
+            if start_idx < crumb_labels.len() && used + need > avail_w {
                 break;
             }
+            used += need;
+            start_idx = i;
+        }
+        let mut crumbs = Vec::with_capacity(crumb_labels.len().saturating_sub(start_idx));
+        let mut cx = address_bar.x + 8.0;
+        for i in start_idx..crumb_labels.len() {
+            let est_w = widths[i].min((address_bar.right() - 8.0 - cx).max(28.0));
             crumbs.push(CrumbRect {
                 index: i,
-                label: label.clone(),
+                label: crumb_labels[i].clone(),
                 rect: RectF::new(cx, address_bar.y + 3.0, est_w, 22.0),
             });
             cx += est_w + 10.0;
@@ -626,5 +640,25 @@ impl UiLayout {
                 max_visible,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_breadcrumbs_keep_current_folder_visible() {
+        let labels: Vec<String> = ["C:", "Users", "Developer", "AppData", "Local", "Temp", "target_folder"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let layout = UiLayout::compute(
+            880.0, 540.0, 1, &labels, 6, 0, 1, true, 216.0, false, 0.5, false, false,
+            ViewMode::Details, true, 300.0, &snappy_core::default_columns(), 0.0, 0.0,
+        );
+        assert!(!layout.crumbs.is_empty());
+        assert_eq!(layout.crumbs.last().map(|c| c.label.as_str()), Some("target_folder"));
+        assert_eq!(layout.crumbs.last().map(|c| c.index), Some(labels.len() - 1));
     }
 }

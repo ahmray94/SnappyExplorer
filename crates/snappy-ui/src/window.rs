@@ -1102,7 +1102,7 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
     // Clickable [Undo] pill on toast banner
     if ctrl.state.toast_undoable {
         if let Some((msg, _)) = &ctrl.state.toast {
-            let (_, undo_btn) = render::toast_rect(&layout, msg, true);
+            let (_, undo_btn) = render::toast_rect_for(&ctrl.state, &layout, msg);
             if let Some(ub) = undo_btn {
                 if ub.contains(x, y) {
                     ctrl.state.toast = None;

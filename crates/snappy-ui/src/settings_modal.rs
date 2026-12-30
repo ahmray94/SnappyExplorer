@@ -9,11 +9,13 @@ const FONT_SCALES: [f32; 5] = [0.9, 1.0, 1.1, 1.2, 1.3];
 
 fn toggle_rect(m: RectF, col: usize, row: usize) -> RectF {
     let pad = 20.0;
-    let gap = 22.0;
+    let gap = 20.0;
     let col_w = (m.w - pad * 2.0 - gap) * 0.5;
+    let avail_h = (m.h - 102.0).max(200.0);
+    let row_step = (avail_h / 5.0).clamp(48.0, 62.0);
     let x = m.x + pad + col as f32 * (col_w + gap);
-    let y = m.y + 70.0 + row as f32 * 64.0;
-    RectF::new(x, y + 20.0, col_w.min(260.0), 28.0)
+    let y = m.y + 54.0 + row as f32 * row_step;
+    RectF::new(x, y + 18.0, col_w.min(340.0), 26.0)
 }
 
 pub fn draw_settings_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout, m: RectF) {
