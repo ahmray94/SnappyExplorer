@@ -313,7 +313,7 @@ impl UiLayout {
         primary_scroll_x: f32,
         secondary_scroll_x: f32,
     ) -> Self {
-        let w = width.max(480.0);
+        let w = width.max(360.0);
         let h = height.max(320.0);
 
         // 1. Tab bar
@@ -344,18 +344,49 @@ impl UiLayout {
         let btn_up = RectF::new(106.0, by, 28.0, 28.0);
         let btn_refresh = RectF::new(138.0, by, 28.0, 28.0);
 
-        // Right-side clean utility buttons (Theme, Settings, Preview, Split, Grid/List, New Folder, Filter)
-        let btn_theme_toggle = RectF::new(w - 38.0, by, 28.0, 28.0);
-        let btn_settings = RectF::new(btn_theme_toggle.x - 32.0, by, 28.0, 28.0);
-        let btn_preview_toggle = RectF::new(btn_settings.x - 74.0, by, 68.0, 28.0);
-        let btn_dual_toggle = RectF::new(btn_preview_toggle.x - 56.0, by, 50.0, 28.0);
-        let btn_view_toggle = RectF::new(btn_dual_toggle.x - 54.0, by, 48.0, 28.0);
-        let btn_new_folder = RectF::new(btn_view_toggle.x - 34.0, by, 28.0, 28.0);
-        let filter_w = (w * 0.16).clamp(120.0, 210.0);
-        let filter_box = RectF::new(btn_new_folder.x - filter_w - 8.0, by, filter_w, 28.0);
+        // Right-side clean utility buttons (responsive widths so narrow snaps never overlap)
+        let compact = w < 700.0;
+        let ultra_compact = w < 520.0;
+        let btn_theme_toggle = RectF::new(w - 34.0, by, 28.0, 28.0);
+        let btn_settings = RectF::new(btn_theme_toggle.x - 30.0, by, 28.0, 28.0);
+        let gap = if compact { 4.0 } else { 6.0 };
+        let (btn_preview_toggle, btn_dual_toggle, view_anchor_x) = if ultra_compact {
+            (RectF::default(), RectF::default(), btn_settings.x)
+        } else {
+            let preview_btn_w = if compact { 54.0 } else { 68.0 };
+            let dual_btn_w = if compact { 42.0 } else { 50.0 };
+            let pv = RectF::new(
+                btn_settings.x - preview_btn_w - gap,
+                by,
+                preview_btn_w,
+                28.0,
+            );
+            let du = RectF::new(pv.x - dual_btn_w - gap, by, dual_btn_w, 28.0);
+            (pv, du, du.x)
+        };
+        let view_btn_w = if compact { 40.0 } else { 48.0 };
+        let btn_view_toggle = RectF::new(view_anchor_x - view_btn_w - gap, by, view_btn_w, 28.0);
+        let btn_new_folder = RectF::new(btn_view_toggle.x - 28.0 - gap, by, 28.0, 28.0);
+        let addr_x = btn_refresh.right() + 8.0;
+        let filter_box = if w >= 600.0 {
+            let filter_w = (w * 0.16).clamp(96.0, 210.0);
+            let max_filter_w = (btn_new_folder.x - addr_x - 120.0).max(0.0);
+            if max_filter_w >= 84.0 {
+                let fw = filter_w.min(max_filter_w);
+                RectF::new(btn_new_folder.x - fw - 6.0, by, fw, 28.0)
+            } else {
+                RectF::default()
+            }
+        } else {
+            RectF::default()
+        };
 
-        let addr_x = btn_refresh.right() + 10.0;
-        let addr_w = (filter_box.x - addr_x - 8.0).max(120.0);
+        let right_edge = if filter_box.w > 0.0 {
+            filter_box.x - 6.0
+        } else {
+            btn_new_folder.x - 6.0
+        };
+        let addr_w = (right_edge - addr_x).max(40.0);
         let address_bar = RectF::new(addr_x, by, addr_w, 28.0);
 
         // Keep TAIL breadcrumb segments so the current folder is ALWAYS visible even on deep paths.
@@ -395,17 +426,23 @@ impl UiLayout {
         let body_y = TAB_BAR_H + TOOLBAR_H;
         let body_h = (h - body_y - STATUS_BAR_H).max(100.0);
 
-        let sb_w = if show_sidebar {
-            sidebar_width.clamp(160.0, 320.0)
+        // Auto-compact sidebar & preview cleanly when snapped narrow (without mutating saved config).
+        let eff_show_sidebar = show_sidebar && w >= 480.0;
+        let sb_w = if eff_show_sidebar {
+            if w < 680.0 {
+                sidebar_width.clamp(140.0, 168.0)
+            } else {
+                sidebar_width.clamp(160.0, 320.0)
+            }
         } else {
             0.0
         };
-        let sidebar = if show_sidebar {
+        let sidebar = if eff_show_sidebar {
             RectF::new(0.0, body_y, sb_w, body_h)
         } else {
             RectF::default()
         };
-        let sidebar_splitter = if show_sidebar {
+        let sidebar_splitter = if eff_show_sidebar {
             RectF::new(sb_w - 2.0, body_y, SPLITTER_W, body_h)
         } else {
             RectF::default()
@@ -414,7 +451,7 @@ impl UiLayout {
         let mut place_rects = Vec::new();
         let mut pinned_rects = Vec::new();
         let mut drive_rects = Vec::new();
-        if show_sidebar {
+        if eff_show_sidebar {
             place_rects.reserve(place_count);
             let mut sy = body_y + 30.0;
             for _ in 0..place_count {
@@ -442,7 +479,7 @@ impl UiLayout {
         // Allow Preview Panel to expand across most of the window (leaving a usable 150px list strip).
         let min_panes_w = if dual_pane { 260.0 } else { 150.0 };
         let max_preview_w = (w - sb_w - min_panes_w).max(0.0);
-        let eff_preview_w = if show_preview && max_preview_w >= 200.0 {
+        let eff_preview_w = if show_preview && w >= 680.0 && max_preview_w >= 200.0 {
             preview_width.clamp(220.0, max_preview_w)
         } else {
             0.0
@@ -725,5 +762,53 @@ mod tests {
             layout.crumbs.last().map(|c| c.index),
             Some(labels.len() - 1)
         );
+    }
+
+    #[test]
+    fn narrow_snapped_layout_has_no_toolbar_overlap() {
+        let labels = vec!["C:".to_string(), "Users".to_string()];
+        for w in [420.0f32, 560.0, 640.0, 880.0] {
+            let layout = UiLayout::compute(
+                w,
+                520.0,
+                1,
+                &labels,
+                7,
+                1,
+                2,
+                true,
+                216.0,
+                false,
+                0.5,
+                false,
+                false,
+                ViewMode::Details,
+                true,
+                300.0,
+                &snappy_core::default_columns(),
+                0.0,
+                0.0,
+            );
+            assert!(
+                layout.btn_theme_toggle.right() <= w,
+                "theme toggle overflowed at width {w}"
+            );
+            if layout.filter_box.w > 0.0 {
+                assert!(
+                    layout.address_bar.right() <= layout.filter_box.x,
+                    "address bar overlapped filter box at width {w}"
+                );
+            } else {
+                assert!(
+                    layout.address_bar.right() <= layout.btn_new_folder.x,
+                    "address bar overlapped new-folder button at width {w}"
+                );
+            }
+            assert!(
+                layout.primary_pane.area.w >= 150.0,
+                "primary pane too narrow ({}) at width {w}",
+                layout.primary_pane.area.w
+            );
+        }
     }
 }

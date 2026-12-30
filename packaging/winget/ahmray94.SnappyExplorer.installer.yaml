@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: ahmray94.SnappyExplorer
-PackageVersion: 1.2.0
+PackageVersion: 1.2.1
 InstallerLocale: en-US
 MinimumOSVersion: 10.0.19041.0
 InstallerType: wix
@@ -15,7 +15,7 @@ Commands:
 ReleaseDate: 2026-12-30
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/ahmray94/SnappyExplorer/releases/download/v1.2.0/SnappyExplorer-1.2.0-x64.msi
-    InstallerSha256: C879EF186DB27369D14C9231DF422E143E74FEAE3D0CF93355550956B0F8A906
+    InstallerUrl: https://github.com/ahmray94/SnappyExplorer/releases/download/v1.2.1/SnappyExplorer-1.2.1-x64.msi
+    InstallerSha256: 21F076E3E1090FF0B1E643346CF67351CAC52D37A34860A439D96D958DE43DF2
 ManifestType: installer
 ManifestVersion: 1.6.0

@@ -343,36 +343,38 @@ fn draw_toolbar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         }
     }
 
-    let filter_focused = state.input_mode == InputMode::FilterBox;
-    d2d.fill_rounded(layout.filter_box, 6.0, pal.input_bg);
-    d2d.stroke_rounded(
-        layout.filter_box,
-        6.0,
-        if filter_focused { 1.4 } else { 1.0 },
-        if filter_focused {
-            pal.accent
+    if layout.filter_box.w >= 20.0 {
+        let filter_focused = state.input_mode == InputMode::FilterBox;
+        d2d.fill_rounded(layout.filter_box, 6.0, pal.input_bg);
+        d2d.stroke_rounded(
+            layout.filter_box,
+            6.0,
+            if filter_focused { 1.4 } else { 1.0 },
+            if filter_focused {
+                pal.accent
+            } else {
+                pal.border_subtle
+            },
+        );
+        let filter_str = if filter_focused {
+            state.input_edit.display_string()
+        } else if !tab.filter_text.is_empty() {
+            tab.filter_text.clone()
         } else {
-            pal.border_subtle
-        },
-    );
-    let filter_str = if filter_focused {
-        state.input_edit.display_string()
-    } else if !tab.filter_text.is_empty() {
-        tab.filter_text.clone()
-    } else {
-        "Filter (/)…".to_string()
-    };
-    let filter_color = if filter_focused || !tab.filter_text.is_empty() {
-        pal.text_primary
-    } else {
-        pal.text_muted
-    };
-    d2d.draw_text(
-        &filter_str,
-        layout.filter_box.inset(10.0, 0.0),
-        &d2d.font_ui,
-        filter_color,
-    );
+            "Filter (/)…".to_string()
+        };
+        let filter_color = if filter_focused || !tab.filter_text.is_empty() {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
+        d2d.draw_text(
+            &filter_str,
+            layout.filter_box.inset(10.0, 0.0),
+            &d2d.font_ui,
+            filter_color,
+        );
+    }
 
     draw_icon_btn(d2d, state, layout.btn_new_folder, "+📁", true);
     let mode_label = match state.config.view_mode {
@@ -387,20 +389,24 @@ fn draw_toolbar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         mode_label,
         state.config.view_mode != ViewMode::Details,
     );
-    draw_toggle_pill(
-        d2d,
-        state,
-        layout.btn_dual_toggle,
-        "Split",
-        state.config.dual_pane,
-    );
-    draw_toggle_pill(
-        d2d,
-        state,
-        layout.btn_preview_toggle,
-        "Preview",
-        state.config.show_preview_panel,
-    );
+    if layout.btn_dual_toggle.w >= 1.0 {
+        draw_toggle_pill(
+            d2d,
+            state,
+            layout.btn_dual_toggle,
+            "Split",
+            state.config.dual_pane,
+        );
+    }
+    if layout.btn_preview_toggle.w >= 1.0 {
+        draw_toggle_pill(
+            d2d,
+            state,
+            layout.btn_preview_toggle,
+            "Preview",
+            state.config.show_preview_panel,
+        );
+    }
 
     draw_icon_btn(d2d, state, layout.btn_settings, "⚙", true);
     draw_theme_toggle_btn(d2d, state, layout.btn_theme_toggle);

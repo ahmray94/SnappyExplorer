@@ -4,6 +4,7 @@ pub mod layout;
 pub mod palette;
 pub mod render;
 pub mod settings_modal;
+pub mod snap;
 pub mod state;
 pub mod tool_modal;
 pub mod transfer_ui;

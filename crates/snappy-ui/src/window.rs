@@ -6,10 +6,13 @@ use snappy_core::{split_breadcrumbs, ThemeMode, ViewMode};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, InvalidateRect, ScreenToClient, PAINTSTRUCT,
+};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -25,14 +28,15 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, GetWindowPlacement, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassW,
-    SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HTCLIENT, IDC_ARROW, IDC_SIZEWE, MSG, SW_MAXIMIZE,
-    SW_SHOW, WINDOWPLACEMENT, WM_CHAR, WM_COPYDATA, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
-    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
-    WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSW, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsZoomed, LoadCursorW, LoadIconW,
+    PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA,
+    HTCAPTION, HTCLIENT, IDC_ARROW, IDC_SIZEWE, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
+    SW_MAXIMIZE, SW_SHOW, WINDOWPLACEMENT, WM_CHAR, WM_COPYDATA, WM_CREATE, WM_DESTROY,
+    WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_MOVING, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN,
+    WM_TIMER, WM_XBUTTONDOWN, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use crate::d2d::D2dContext;
@@ -100,6 +104,39 @@ fn apply_win11_dwm(hwnd: HWND, mode: ThemeMode) {
             DWMWA_SYSTEMBACKDROP_TYPE,
             (&backdrop as *const i32).cast(),
             std::mem::size_of::<i32>() as u32,
+        );
+
+        // Match native caption bar, title text, and window border directly to our active palette
+        // so Windows' accent theme never clashes with SnappyExplorer's top bar.
+        let (caption_color, text_color, border_color) = match mode {
+            ThemeMode::Dark => (
+                crate::snap::rgb_to_colorref(20, 21, 24),
+                crate::snap::rgb_to_colorref(241, 243, 249),
+                crate::snap::rgb_to_colorref(48, 52, 66),
+            ),
+            ThemeMode::Light => (
+                crate::snap::rgb_to_colorref(240, 242, 245),
+                crate::snap::rgb_to_colorref(26, 29, 37),
+                crate::snap::rgb_to_colorref(200, 206, 218),
+            ),
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            (&caption_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            (&text_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&border_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
         );
     }
 }
@@ -175,7 +212,14 @@ pub fn run_main_window(
         )
         .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
+        if !start_max {
+            crate::snap::clamp_window_to_work_area(hwnd);
+        }
         let _ = ShowWindow(hwnd, if start_max { SW_MAXIMIZE } else { SW_SHOW });
+        if !start_max {
+            // Re-clamp after ShowWindow once DWM reports final frame insets.
+            crate::snap::clamp_window_to_work_area(hwnd);
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -228,6 +272,56 @@ unsafe extern "system" fn wnd_proc(
 
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+
+        WM_GETMINMAXINFO => {
+            if lparam.0 != 0 {
+                let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                let scale = ctrl.state.dpi / 96.0;
+                mmi.ptMinTrackSize.x = (520.0 * scale).round() as i32;
+                mmi.ptMinTrackSize.y = (360.0 * scale).round() as i32;
+            }
+            LRESULT(0)
+        }
+
+        WM_NCHITTEST => {
+            let def = DefWindowProcW(hwnd, msg, wparam, lparam);
+            if def.0 == HTCLIENT as isize
+                && matches!(ctrl.state.tool_modal, ToolModal::None)
+                && !ctrl.state.cmd_palette.open
+                && ctrl.state.context_menu.is_none()
+                && matches!(ctrl.state.drag_mode, DragMode::None)
+            {
+                let mut pt = POINT {
+                    x: loword_i16(lparam.0) as i32,
+                    y: hiword_i16(lparam.0) as i32,
+                };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let scale = ctrl.state.dpi / 96.0;
+                let x = pt.x as f32 / scale;
+                let y = pt.y as f32 / scale;
+                let layout = ctrl.state.compute_layout();
+                if layout.tab_bar.contains(x, y)
+                    && !layout.tabs.iter().any(|t| t.rect.contains(x, y))
+                    && !layout.new_tab_btn.contains(x, y)
+                {
+                    return LRESULT(HTCAPTION as isize);
+                }
+            }
+            def
+        }
+
+        WM_MOVING => {
+            if lparam.0 != 0 && !key_down(VK_MENU.0) && !IsZoomed(hwnd).as_bool() {
+                let rect = &mut *(lparam.0 as *mut RECT);
+                if let Some(work) = crate::snap::monitor_work_area(hwnd) {
+                    let insets = crate::snap::measure_frame_insets(hwnd);
+                    let scale = ctrl.state.dpi / 96.0;
+                    let threshold = (16.0 * scale).round() as i32;
+                    *rect = crate::snap::magnetic_snap_rect(*rect, work, insets, threshold);
+                }
+            }
+            LRESULT(1)
+        }
 
         WM_SIZE => {
             let raw_w = lparam.0 as u32 & 0xFFFF;
@@ -296,6 +390,24 @@ unsafe extern "system" fn wnd_proc(
         WM_DPICHANGED => {
             let new_dpi = (wparam.0 as u32 & 0xFFFF).max(96) as f32;
             ctrl.state.dpi = new_dpi;
+            if lparam.0 != 0 {
+                let suggested = *(lparam.0 as *const RECT);
+                let clamped = if let Some(work) = crate::snap::monitor_work_area(hwnd) {
+                    let insets = crate::snap::measure_frame_insets(hwnd);
+                    crate::snap::clamp_rect_to_work_area(suggested, work, insets)
+                } else {
+                    suggested
+                };
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND::default(),
+                    clamped.left,
+                    clamped.top,
+                    clamped.right - clamped.left,
+                    clamped.bottom - clamped.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             let w_px = (rc.right - rc.left).max(1) as u32;
@@ -748,13 +860,22 @@ unsafe extern "system" fn wnd_proc(
                 ..Default::default()
             };
             if GetWindowPlacement(hwnd, &mut wp).is_ok() {
-                let rc = wp.rcNormalPosition;
-                ctrl.state.config.window_x = Some(rc.left);
-                ctrl.state.config.window_y = Some(rc.top);
-                ctrl.state.config.window_width = (rc.right - rc.left).max(640);
-                ctrl.state.config.window_height = (rc.bottom - rc.top).max(400);
-                ctrl.state.config.window_maximized = wp.showCmd
+                let is_max = wp.showCmd
                     == windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED.0 as u32;
+                let is_min = wp.showCmd
+                    == windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINIMIZED.0 as u32;
+                let mut cur_rc = wp.rcNormalPosition;
+                if !is_max && !is_min {
+                    let mut live_rc = RECT::default();
+                    if GetWindowRect(hwnd, &mut live_rc).is_ok() {
+                        cur_rc = live_rc;
+                    }
+                }
+                ctrl.state.config.window_x = Some(cur_rc.left);
+                ctrl.state.config.window_y = Some(cur_rc.top);
+                ctrl.state.config.window_width = (cur_rc.right - cur_rc.left).max(520);
+                ctrl.state.config.window_height = (cur_rc.bottom - cur_rc.top).max(360);
+                ctrl.state.config.window_maximized = is_max;
             }
             ctrl.state.save_session();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1937,6 +2058,10 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
                 Err(e) => ctrl.state.show_toast(e),
             }
         }
+        PaletteAction::SnapWindow(zone) => {
+            crate::snap::snap_window(hwnd, zone);
+            ctrl.state.show_toast(format!("Snapped: {}", zone.label()));
+        }
         PaletteAction::OpenSettings => ctrl.state.tool_modal = ToolModal::Settings,
         PaletteAction::OpenShortcuts => ctrl.state.tool_modal = ToolModal::Shortcuts,
         PaletteAction::TogglePinFolder => {
@@ -2585,17 +2710,39 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
     }
 
     // View mode shortcuts: Ctrl+1 Details, Ctrl+2 Grid, Ctrl+3 Miller Columns
-    if ctrl_down && vk == b'1' as u16 {
+    if ctrl_down && !alt_down && vk == b'1' as u16 {
         ctrl.state.set_view_mode(ViewMode::Details);
         return true;
     }
-    if ctrl_down && vk == b'2' as u16 {
+    if ctrl_down && !alt_down && vk == b'2' as u16 {
         ctrl.state.set_view_mode(ViewMode::Grid);
         return true;
     }
-    if ctrl_down && vk == b'3' as u16 {
+    if ctrl_down && !alt_down && vk == b'3' as u16 {
         ctrl.state.set_view_mode(ViewMode::Columns);
         return true;
+    }
+
+    // Linux-style instant window snapping: Ctrl+Alt+Arrows, Ctrl+Alt+1..4, Ctrl+Alt+C/M
+    if ctrl_down && alt_down {
+        let zone = match vk {
+            x if x == VK_LEFT.0 => Some(crate::snap::SnapZone::LeftHalf),
+            x if x == VK_RIGHT.0 => Some(crate::snap::SnapZone::RightHalf),
+            x if x == VK_UP.0 => Some(crate::snap::SnapZone::TopHalf),
+            x if x == VK_DOWN.0 => Some(crate::snap::SnapZone::BottomHalf),
+            x if x == b'1' as u16 => Some(crate::snap::SnapZone::TopLeft),
+            x if x == b'2' as u16 => Some(crate::snap::SnapZone::TopRight),
+            x if x == b'3' as u16 => Some(crate::snap::SnapZone::BottomLeft),
+            x if x == b'4' as u16 => Some(crate::snap::SnapZone::BottomRight),
+            x if x == b'C' as u16 => Some(crate::snap::SnapZone::Center),
+            x if x == b'M' as u16 => Some(crate::snap::SnapZone::MaximizeToggle),
+            _ => None,
+        };
+        if let Some(z) = zone {
+            crate::snap::snap_window(hwnd, z);
+            ctrl.state.show_toast(format!("Snapped: {}", z.label()));
+            return true;
+        }
     }
     if ctrl_down && vk == b'J' as u16 {
         ctrl.state.show_transfer_queue = !ctrl.state.show_transfer_queue;
