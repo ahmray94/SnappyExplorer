@@ -265,7 +265,8 @@ fn draw_toolbar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
     let tab = state.active();
     let can_back = tab.history_idx > 0;
     let can_fwd = tab.history_idx + 1 < tab.history.len();
-    let can_up = tab.path.parent().is_some();
+    let can_up = snappy_archive::virtual_parent_path(&tab.path).is_some()
+        || tab.path.parent().is_some();
 
     draw_toggle_pill(
         d2d,
@@ -293,7 +294,7 @@ fn draw_toolbar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
     );
 
     if addr_focused {
-        let display = format!("{}|", state.input_buf);
+        let display = state.input_edit.display_string();
         d2d.draw_text(
             &display,
             layout.address_bar.inset(10.0, 0.0),
@@ -337,7 +338,7 @@ fn draw_toolbar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         },
     );
     let filter_str = if filter_focused {
-        format!("{}|", state.input_buf)
+        state.input_edit.display_string()
     } else if !tab.filter_text.is_empty() {
         tab.filter_text.clone()
     } else {
@@ -520,7 +521,11 @@ fn draw_sidebar(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         };
         let active = *current_path == *pin_path;
         let hovered = state.hover_pinned == Some(i);
-        if active {
+        let is_drop = matches!(state.drop_target, Some(DropTarget::SidebarPinned { index, .. }) if index == i);
+        if is_drop {
+            d2d.fill_rounded(rect, 6.0, pal.accent_soft);
+            d2d.stroke_rounded(rect, 6.0, 1.5, pal.accent);
+        } else if active {
             d2d.fill_rounded(rect, 6.0, pal.accent_soft);
             d2d.fill_rounded(
                 RectF::new(rect.x + 2.0, rect.y + 6.0, 3.0, rect.h - 12.0),

@@ -981,4 +981,57 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn nested_dir_copy_pause_resume_cancel_and_overwrite_if_newer() {
+        let base = temp_dir("stress");
+        let src_tree = base.join("tree");
+        let nested = src_tree.join("sub").join("deep");
+        fs::create_dir_all(&nested).expect("mkdir tree");
+        fs::write(src_tree.join("root.txt"), b"root").expect("root");
+        fs::write(nested.join("leaf.txt"), b"leaf").expect("leaf");
+
+        let dst = base.join("dst");
+        let worker = TransferWorker::spawn(|| {});
+        let id = worker.enqueue(vec![src_tree.clone()], dst.clone(), TransferKind::Copy, true);
+        let snap = wait_done(&worker, id);
+        assert_eq!(snap.status, TransferStatus::Completed);
+        assert_eq!(snap.verified_ok, Some(true));
+        assert_eq!(snap.files_done, 2);
+        assert_eq!(
+            fs::read_to_string(dst.join("tree").join("sub").join("deep").join("leaf.txt"))
+                .expect("read leaf"),
+            "leaf"
+        );
+
+        // Cancel a queued/paused job cleanly
+        let id_cancel = worker.enqueue(vec![src_tree.clone()], base.join("dst_c"), TransferKind::Copy, false);
+        worker.pause(id_cancel);
+        worker.cancel(id_cancel);
+        let snap_c = wait_done(&worker, id_cancel);
+        assert_eq!(snap_c.status, TransferStatus::Cancelled);
+
+        // OverwriteIfNewer: older destination is overwritten by newer source
+        let ov_src = base.join("ov_src");
+        let ov_dst = base.join("ov_dst");
+        fs::create_dir_all(&ov_src).expect("mkdir ov_src");
+        fs::create_dir_all(&ov_dst).expect("mkdir ov_dst");
+        fs::write(ov_dst.join("f.txt"), b"older").expect("write older");
+        thread::sleep(Duration::from_millis(60));
+        fs::write(ov_src.join("f.txt"), b"newer").expect("write newer");
+
+        let id_ov = worker.enqueue(vec![ov_src.join("f.txt")], ov_dst.clone(), TransferKind::Copy, false);
+        for _ in 0..100 {
+            if worker.active_conflict().is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        worker.resolve_conflict(id_ov, ConflictResolution::OverwriteIfNewer, false);
+        let snap_ov = wait_done(&worker, id_ov);
+        assert_eq!(snap_ov.status, TransferStatus::Completed);
+        assert_eq!(fs::read_to_string(ov_dst.join("f.txt")).expect("read ov"), "newer");
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

@@ -777,4 +777,31 @@ mod tests {
             PathBuf::from(r"C:\SafeDir\folder\ok.txt")
         );
     }
+
+    #[test]
+    fn handles_corrupt_missing_and_unicode_archives() {
+        let base = temp_test_dir("edges");
+        let bad_zip = base.join("bad.zip");
+        let bad_tgz = base.join("bad.tar.gz");
+        std::fs::write(&bad_zip, b"not a zip file").expect("write bad zip");
+        std::fs::write(&bad_tgz, b"not a gzip stream").expect("write bad tgz");
+
+        let vfs = ArchiveVfs;
+        assert!(vfs.list_dir(&make_virtual_path(&bad_zip, ""), true).is_err());
+        assert!(vfs.list_dir(&make_virtual_path(&bad_tgz, ""), true).is_err());
+        assert!(vfs.list_dir(&make_virtual_path(&base.join("nope.zip"), ""), true).is_err());
+        assert!(extract_archive(&bad_zip, &base.join("out"), None).is_err());
+
+        let uni_file = base.join("résumé_日本語.txt");
+        std::fs::write(&uni_file, "UTF-8 inside ZIP ✓".as_bytes()).expect("write uni");
+        let uni_zip = base.join("uni.zip");
+        assert_eq!(compress_to_zip(&[uni_file], &uni_zip).expect("zip uni"), 1);
+        let listed = vfs.list_dir(&make_virtual_path(&uni_zip, ""), true).expect("list uni");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "résumé_日本語.txt");
+        let (_, bytes) = read_archive_entry_bytes(&listed[0].path, 1024).expect("read uni");
+        assert_eq!(String::from_utf8_lossy(&bytes), "UTF-8 inside ZIP ✓");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

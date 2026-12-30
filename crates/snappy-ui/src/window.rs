@@ -215,8 +215,14 @@ unsafe extern "system" fn wnd_proc(
         WM_ERASEBKGND => LRESULT(1),
 
         WM_SIZE => {
-            let w_px = (lparam.0 as u32 & 0xFFFF).max(1);
-            let h_px = ((lparam.0 as u32 >> 16) & 0xFFFF).max(1);
+            let raw_w = lparam.0 as u32 & 0xFFFF;
+            let raw_h = (lparam.0 as u32 >> 16) & 0xFFFF;
+            // SIZE_MINIMIZED (1) or 0x0 client area — skip resize & scroll clamping.
+            if wparam.0 == 1 || raw_w == 0 || raw_h == 0 {
+                return LRESULT(0);
+            }
+            let w_px = raw_w.max(1);
+            let h_px = raw_h.max(1);
             let scale = ctrl.state.dpi / 96.0;
             ctrl.state.width = w_px as f32 / scale;
             ctrl.state.height = h_px as f32 / scale;
@@ -296,11 +302,13 @@ unsafe extern "system" fn wnd_proc(
             let _ = BeginPaint(hwnd, &mut ps);
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            let w_px = (rc.right - rc.left).max(1) as u32;
-            let h_px = (rc.bottom - rc.top).max(1) as u32;
-            if ctrl.d2d.ensure_target(hwnd, w_px, h_px, ctrl.state.dpi).is_ok() {
-                let layout = ctrl.state.compute_layout();
-                render::paint(&mut ctrl.d2d, &mut ctrl.state, &layout);
+            if rc.right > rc.left && rc.bottom > rc.top {
+                let w_px = (rc.right - rc.left) as u32;
+                let h_px = (rc.bottom - rc.top) as u32;
+                if ctrl.d2d.ensure_target(hwnd, w_px, h_px, ctrl.state.dpi).is_ok() {
+                    let layout = ctrl.state.compute_layout();
+                    render::paint(&mut ctrl.d2d, &mut ctrl.state, &layout);
+                }
             }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
@@ -1322,6 +1330,7 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
     if layout.btn_refresh.contains(x, y) {
         ctrl.state.drives = snappy_fs::enumerate_drives();
         ctrl.state.trigger_load_visible();
+        ctrl.state.force_refresh_preview();
         return;
     }
     if layout.btn_new_folder.contains(x, y) {
@@ -1879,6 +1888,7 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
         PaletteAction::Refresh => {
             ctrl.state.drives = snappy_fs::enumerate_drives();
             ctrl.state.trigger_load_visible();
+            ctrl.state.force_refresh_preview();
         }
         PaletteAction::ResetColumns => {
             ctrl.state.config.columns = snappy_core::default_columns();
@@ -2574,7 +2584,11 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         return true;
     }
     if ctrl_down && vk == b'R' as u16 {
-        ctrl.state.open_batch_rename();
+        if shift_down {
+            ctrl.state.rotate_preview_90();
+        } else {
+            ctrl.state.open_batch_rename();
+        }
         return true;
     }
     if alt_down && vk == b'D' as u16 {
@@ -2599,6 +2613,7 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
         x if x == VK_F5.0 => {
             ctrl.state.drives = snappy_fs::enumerate_drives();
             ctrl.state.trigger_load_visible();
+            ctrl.state.force_refresh_preview();
             true
         }
         x if x == VK_F2.0 => {
@@ -2746,20 +2761,6 @@ fn handle_char(ctrl: &mut WindowController, ch: char) -> bool {
     if ch == '?' {
         ctrl.state.tool_modal = ToolModal::Shortcuts;
         return true;
-    }
-
-    if ch == 'r' || ch == 'R' {
-        let is_zoomable = ctrl.state.preview_data.as_ref().is_some_and(|p| {
-            matches!(
-                p.content,
-                snappy_preview::PreviewContent::PdfDocument { .. }
-                    | snappy_preview::PreviewContent::Image { .. }
-            )
-        });
-        if is_zoomable && ctrl.state.config.show_preview_panel {
-            ctrl.state.rotate_preview_90();
-            return true;
-        }
     }
 
     if ch == '[' {

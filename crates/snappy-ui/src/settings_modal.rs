@@ -272,7 +272,7 @@ pub fn draw_shortcuts_modal(d2d: &D2dContext, state: &AppState, m: RectF) {
         ("F6 / Shift + F6", "Copy / Move to Other Pane"),
         ("Ctrl + R", "Batch Rename Tool"),
         ("Alt + D", "Disk Space Treemap"),
-        ("R (in Preview)", "Rotate Image / PDF 90°"),
+        ("Ctrl + Shift + R", "Rotate Image / PDF 90°"),
     ];
 
     let col_w = (m.w - 60.0) * 0.5;

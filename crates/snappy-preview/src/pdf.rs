@@ -26,6 +26,7 @@ pub struct PdfPageBitmap {
 /// Reuses the parsed PDF across continuous scrolling & page turns, then frees immediately when another file is selected.
 pub struct PdfSessionCache {
     path: PathBuf,
+    file_size: u64,
     pdf: Pdf,
 }
 
@@ -35,7 +36,9 @@ impl PdfSessionCache {
         path: &Path,
         file_size: u64,
     ) -> Result<&'a Pdf, String> {
-        let matches = slot.as_ref().is_some_and(|c| c.path == path);
+        let matches = slot
+            .as_ref()
+            .is_some_and(|c| c.path == path && c.file_size == file_size);
         if !matches {
             if file_size > MAX_PDF_BYTES {
                 return Err(format!(
@@ -48,6 +51,7 @@ impl PdfSessionCache {
                 .map_err(|e| format!("Cannot parse PDF (may be encrypted or corrupted): {e:?}"))?;
             *slot = Some(Self {
                 path: path.to_path_buf(),
+                file_size,
                 pdf,
             });
         }

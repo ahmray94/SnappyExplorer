@@ -321,7 +321,7 @@ impl PaletteState {
             PaletteEntry::new(
                 "Rotate Preview 90° (Image / PDF)",
                 "Preview",
-                "R",
+                "Ctrl+Shift+R",
                 PaletteAction::RotatePreview,
             ),
             PaletteEntry::new(

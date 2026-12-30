@@ -242,6 +242,11 @@ pub enum DropTarget {
         path: PathBuf,
         label: String,
     },
+    SidebarPinned {
+        index: usize,
+        path: PathBuf,
+        label: String,
+    },
     SidebarDrive {
         index: usize,
         path: PathBuf,
@@ -260,6 +265,7 @@ impl DropTarget {
             Self::FolderItem { path, .. }
             | Self::PaneRoot { path, .. }
             | Self::SidebarPlace { path, .. }
+            | Self::SidebarPinned { path, .. }
             | Self::SidebarDrive { path, .. }
             | Self::Tab { path, .. } => path,
         }
@@ -270,6 +276,7 @@ impl DropTarget {
             Self::FolderItem { label, .. }
             | Self::PaneRoot { label, .. }
             | Self::SidebarPlace { label, .. }
+            | Self::SidebarPinned { label, .. }
             | Self::SidebarDrive { label, .. }
             | Self::Tab { label, .. } => label,
         }
@@ -1639,6 +1646,21 @@ impl AppState {
                 });
             }
         }
+        for (i, r) in layout.pinned_rects.iter().enumerate() {
+            if r.contains(x, y) {
+                if let Some(p) = self.config.pinned_paths.get(i) {
+                    let label = p
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| p.display().to_string());
+                    return Some(DropTarget::SidebarPinned {
+                        index: i,
+                        path: p.clone(),
+                        label,
+                    });
+                }
+            }
+        }
         for (i, r) in layout.drive_rects.iter().enumerate() {
             if r.contains(x, y) {
                 let d = &self.drives[i];
@@ -2255,6 +2277,11 @@ impl AppState {
         if self.config.show_preview_panel {
             self.request_preview_for_focused();
         }
+    }
+
+    pub fn force_refresh_preview(&mut self) {
+        self.preview_target_path = None;
+        self.request_preview_for_focused();
     }
 
     pub fn request_preview_for_focused(&mut self) {
@@ -2906,5 +2933,59 @@ impl AppState {
             menu.y = (self.height - mh - 8.0).max(8.0);
         }
         self.context_menu = Some(menu);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snappy_core::FileKind;
+
+    #[test]
+    fn tab_empty_filter_sort_and_preview_generation_guards() {
+        let mut tab = Tab::new(1, PathBuf::from(r"C:\Empty"));
+        assert!(tab.focused_entry().is_none());
+        assert!(tab.selected_entries().is_empty());
+        tab.rebuild_filter();
+        assert!(tab.filtered.is_empty());
+
+        tab.entries.push(FileEntry {
+            name: "Report.pdf".to_string(),
+            name_lower: "report.pdf".to_string(),
+            extension: "pdf".to_string(),
+            type_label: "PDF Document".to_string(),
+            path: PathBuf::from(r"C:\Docs\Report.pdf"),
+            kind: FileKind::Pdf,
+            size: 100,
+            modified_ft: 0,
+            modified_str: String::new(),
+            is_dir: false,
+            is_hidden: false,
+            is_system: false,
+            is_symlink: false,
+            is_readonly: false,
+        });
+        tab.entries.push(FileEntry {
+            name: "Notes.txt".to_string(),
+            name_lower: "notes.txt".to_string(),
+            extension: "txt".to_string(),
+            type_label: "TXT File".to_string(),
+            path: PathBuf::from(r"C:\Docs\Notes.txt"),
+            kind: FileKind::Text,
+            size: 20,
+            modified_ft: 0,
+            modified_str: String::new(),
+            is_dir: false,
+            is_hidden: false,
+            is_system: false,
+            is_symlink: false,
+            is_readonly: false,
+        });
+        tab.apply_sort_and_filter();
+        assert_eq!(tab.filtered.len(), 2);
+        tab.filter_text = "rep".to_string();
+        tab.rebuild_filter();
+        assert_eq!(tab.filtered.len(), 1);
+        assert_eq!(tab.entries[tab.filtered[0]].name, "Report.pdf");
     }
 }
