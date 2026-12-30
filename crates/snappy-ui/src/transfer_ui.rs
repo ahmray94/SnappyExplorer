@@ -12,16 +12,19 @@ const HEADER_H: f32 = 34.0;
 pub fn queue_rect(state: &AppState, layout: &UiLayout) -> Option<RectF> {
     let snaps = state.transfer_worker.snapshots();
     let conflict = state.transfer_worker.active_conflict();
-    let should_show = state.show_transfer_queue
-        || conflict.is_some()
-        || state.transfer_worker.has_active_jobs();
+    let should_show =
+        state.show_transfer_queue || conflict.is_some() || state.transfer_worker.has_active_jobs();
     if !should_show || (snaps.is_empty() && !state.show_transfer_queue) {
         return None;
     }
 
     let conflict_h = if conflict.is_some() { 118.0 } else { 0.0 };
     let rows = snaps.len().clamp(0, 4) as f32;
-    let body_h = if rows == 0.0 { 44.0 } else { rows * ROW_H + 8.0 };
+    let body_h = if rows == 0.0 {
+        44.0
+    } else {
+        rows * ROW_H + 8.0
+    };
     let total_h = HEADER_H + conflict_h + body_h;
 
     let x = (layout.width - PANEL_W - 14.0).max(12.0);
@@ -149,7 +152,11 @@ pub fn draw_transfer_overlay(d2d: &D2dContext, state: &AppState, layout: &UiLayo
         let meta = format!(
             "Source: {} ({})  •  Existing: {}",
             format_bytes(conflict.source_size),
-            if conflict.source_newer { "newer" } else { "older/same" },
+            if conflict.source_newer {
+                "newer"
+            } else {
+                "older/same"
+            },
             format_bytes(conflict.dest_size)
         );
         d2d.draw_text(
@@ -214,10 +221,7 @@ pub fn draw_transfer_overlay(d2d: &D2dContext, state: &AppState, layout: &UiLayo
             TransferStatus::Failed => "Failed",
             TransferStatus::Cancelled => "Cancelled",
         };
-        let title = format!(
-            "{verb} {} item(s)  •  {status_lbl}",
-            job.sources.len()
-        );
+        let title = format!("{verb} {} item(s)  •  {status_lbl}", job.sources.len());
         d2d.draw_text(
             &title,
             RectF::new(row.x + 10.0, row.y + 4.0, (row.w - 190.0).max(80.0), 22.0),
@@ -237,7 +241,13 @@ pub fn draw_transfer_overlay(d2d: &D2dContext, state: &AppState, layout: &UiLayo
                     Some(v) if v >= 40.0 => "50 MB/s",
                     Some(_) => "10 MB/s",
                 };
-                draw_pill(d2d, state, limit_btn, lim_label, job.speed_limit_mbps.is_some());
+                draw_pill(
+                    d2d,
+                    state,
+                    limit_btn,
+                    lim_label,
+                    job.speed_limit_mbps.is_some(),
+                );
                 draw_pill(
                     d2d,
                     state,

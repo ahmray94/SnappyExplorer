@@ -49,8 +49,7 @@ pub struct RuleStore {
 
 impl RuleStore {
     pub fn rules_path() -> Option<PathBuf> {
-        snappy_core::AppConfig::config_path()
-            .and_then(|p| p.parent().map(|d| d.join("rules.toml")))
+        snappy_core::AppConfig::config_path().and_then(|p| p.parent().map(|d| d.join("rules.toml")))
     }
 
     pub fn load() -> Self {
@@ -117,11 +116,7 @@ impl RuleStore {
 }
 
 /// Evaluates all enabled folder rules (dry-run preview or real execution).
-pub fn evaluate_rules(
-    store: &RuleStore,
-    tags: &mut TagStore,
-    dry_run: bool,
-) -> RuleRunReport {
+pub fn evaluate_rules(store: &RuleStore, tags: &mut TagStore, dry_run: bool) -> RuleRunReport {
     let mut report = RuleRunReport {
         dry_run,
         ..Default::default()
@@ -159,10 +154,7 @@ pub fn evaluate_rules(
                 }
             }
             if let Some(days) = rule.min_age_days {
-                let modified = item
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(now);
+                let modified = item.metadata().and_then(|m| m.modified()).unwrap_or(now);
                 let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
                 if age < Duration::from_secs(days as u64 * 86_400) {
                     continue;

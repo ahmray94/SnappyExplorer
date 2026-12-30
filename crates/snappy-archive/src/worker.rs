@@ -52,26 +52,24 @@ impl ArchiveWorker {
                             inner_prefix,
                             notify,
                         } => {
-                            let ev = match extract_archive(
-                                &archive,
-                                &dest_dir,
-                                inner_prefix.as_deref(),
-                            ) {
-                                Ok(n) => ArchiveEvent {
-                                    summary: format!(
-                                        "Extracted {n} file(s) → {}",
-                                        dest_dir
-                                            .file_name()
-                                            .map(|s| s.to_string_lossy().into_owned())
-                                            .unwrap_or_else(|| dest_dir.display().to_string())
-                                    ),
-                                    ok: true,
-                                },
-                                Err(e) => ArchiveEvent {
-                                    summary: format!("Extract failed: {e}"),
-                                    ok: false,
-                                },
-                            };
+                            let ev =
+                                match extract_archive(&archive, &dest_dir, inner_prefix.as_deref())
+                                {
+                                    Ok(n) => ArchiveEvent {
+                                        summary: format!(
+                                            "Extracted {n} file(s) → {}",
+                                            dest_dir
+                                                .file_name()
+                                                .map(|s| s.to_string_lossy().into_owned())
+                                                .unwrap_or_else(|| dest_dir.display().to_string())
+                                        ),
+                                        ok: true,
+                                    },
+                                    Err(e) => ArchiveEvent {
+                                        summary: format!("Extract failed: {e}"),
+                                        ok: false,
+                                    },
+                                };
                             let _ = res_tx.send(ev);
                             notify();
                         }
@@ -159,10 +157,8 @@ mod tests {
 
     #[test]
     fn compresses_and_extracts_in_background() {
-        let base = std::env::temp_dir().join(format!(
-            "snappy_arch_worker_test_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("snappy_arch_worker_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).expect("mkdir");
         let f = base.join("hello.txt");

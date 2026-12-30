@@ -367,7 +367,11 @@ impl UiLayout {
         let mut start_idx = crumb_labels.len();
         let mut used = 0.0f32;
         for i in (0..crumb_labels.len()).rev() {
-            let sep = if start_idx == crumb_labels.len() { 0.0 } else { 10.0 };
+            let sep = if start_idx == crumb_labels.len() {
+                0.0
+            } else {
+                10.0
+            };
             let need = widths[i] + sep;
             if start_idx < crumb_labels.len() && used + need > avail_w {
                 break;
@@ -498,17 +502,32 @@ impl UiLayout {
             RectF::default()
         };
         let preview_copy_btn = if eff_preview_w > 0.0 {
-            RectF::new(preview_header.right() - 56.0, preview_header.y + 8.0, 44.0, 22.0)
+            RectF::new(
+                preview_header.right() - 56.0,
+                preview_header.y + 8.0,
+                44.0,
+                22.0,
+            )
         } else {
             RectF::default()
         };
         let preview_find_btn = if eff_preview_w > 0.0 {
-            RectF::new(preview_copy_btn.x - 46.0, preview_header.y + 8.0, 42.0, 22.0)
+            RectF::new(
+                preview_copy_btn.x - 46.0,
+                preview_header.y + 8.0,
+                42.0,
+                22.0,
+            )
         } else {
             RectF::default()
         };
         let preview_find_bar = if eff_preview_w > 0.0 {
-            RectF::new(preview_panel.x, preview_panel.y + 60.0, preview_panel.w, 34.0)
+            RectF::new(
+                preview_panel.x,
+                preview_panel.y + 60.0,
+                preview_panel.w,
+                34.0,
+            )
         } else {
             RectF::default()
         };
@@ -538,12 +557,22 @@ impl UiLayout {
             RectF::default()
         };
         let pdf_next_btn = if eff_preview_w > 0.0 {
-            RectF::new(pdf_prev_btn.right() + 58.0, pdf_pager_bar.y + 7.0, 46.0, 26.0)
+            RectF::new(
+                pdf_prev_btn.right() + 58.0,
+                pdf_pager_bar.y + 7.0,
+                46.0,
+                26.0,
+            )
         } else {
             RectF::default()
         };
         let pdf_zoom_in_btn = if eff_preview_w > 0.0 {
-            RectF::new(pdf_pager_bar.right() - 32.0, pdf_pager_bar.y + 7.0, 24.0, 26.0)
+            RectF::new(
+                pdf_pager_bar.right() - 32.0,
+                pdf_pager_bar.y + 7.0,
+                24.0,
+                26.0,
+            )
         } else {
             RectF::default()
         };
@@ -553,7 +582,12 @@ impl UiLayout {
             RectF::default()
         };
         let pdf_zoom_out_btn = if eff_preview_w > 0.0 {
-            RectF::new(pdf_zoom_reset_btn.x - 28.0, pdf_pager_bar.y + 7.0, 24.0, 26.0)
+            RectF::new(
+                pdf_zoom_reset_btn.x - 28.0,
+                pdf_pager_bar.y + 7.0,
+                24.0,
+                26.0,
+            )
         } else {
             RectF::default()
         };
@@ -649,16 +683,47 @@ mod tests {
 
     #[test]
     fn deep_breadcrumbs_keep_current_folder_visible() {
-        let labels: Vec<String> = ["C:", "Users", "Developer", "AppData", "Local", "Temp", "target_folder"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let labels: Vec<String> = [
+            "C:",
+            "Users",
+            "Developer",
+            "AppData",
+            "Local",
+            "Temp",
+            "target_folder",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let layout = UiLayout::compute(
-            880.0, 540.0, 1, &labels, 6, 0, 1, true, 216.0, false, 0.5, false, false,
-            ViewMode::Details, true, 300.0, &snappy_core::default_columns(), 0.0, 0.0,
+            880.0,
+            540.0,
+            1,
+            &labels,
+            6,
+            0,
+            1,
+            true,
+            216.0,
+            false,
+            0.5,
+            false,
+            false,
+            ViewMode::Details,
+            true,
+            300.0,
+            &snappy_core::default_columns(),
+            0.0,
+            0.0,
         );
         assert!(!layout.crumbs.is_empty());
-        assert_eq!(layout.crumbs.last().map(|c| c.label.as_str()), Some("target_folder"));
-        assert_eq!(layout.crumbs.last().map(|c| c.index), Some(labels.len() - 1));
+        assert_eq!(
+            layout.crumbs.last().map(|c| c.label.as_str()),
+            Some("target_folder")
+        );
+        assert_eq!(
+            layout.crumbs.last().map(|c| c.index),
+            Some(labels.len() - 1)
+        );
     }
 }

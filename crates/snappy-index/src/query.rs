@@ -50,15 +50,15 @@ impl SearchQuery {
         if self.only_files && entry.is_dir {
             return false;
         }
-        if !self.extensions.is_empty() {
-            if entry.is_dir || !self.extensions.iter().any(|e| e == &entry.extension) {
-                return false;
-            }
+        if !self.extensions.is_empty()
+            && (entry.is_dir || !self.extensions.iter().any(|e| e == &entry.extension))
+        {
+            return false;
         }
-        if !self.size_filters.is_empty() {
-            if entry.is_dir || !self.size_filters.iter().all(|sf| sf.matches(entry.size)) {
-                return false;
-            }
+        if !self.size_filters.is_empty()
+            && (entry.is_dir || !self.size_filters.iter().all(|sf| sf.matches(entry.size)))
+        {
+            return false;
         }
         for term in &self.name_terms {
             if !entry.name_lower.contains(term) {
@@ -95,7 +95,9 @@ pub fn parse_query(raw: &str) -> SearchQuery {
             if let Some(sf) = parse_size_filter(rest) {
                 q.size_filters.push(sf);
             }
-        } else if let Some(rest) = low.strip_prefix("content:").or_else(|| low.strip_prefix("in:"))
+        } else if let Some(rest) = low
+            .strip_prefix("content:")
+            .or_else(|| low.strip_prefix("in:"))
         {
             if !rest.is_empty() {
                 q.content_term = Some(rest.to_string());
@@ -162,7 +164,12 @@ fn file_contains_case_insensitive(path: &Path, needle_lower: &str) -> bool {
         return false;
     };
     let mut buf = Vec::with_capacity(64 * 1024);
-    if file.by_ref().take(1024 * 1024).read_to_end(&mut buf).is_err() {
+    if file
+        .by_ref()
+        .take(1024 * 1024)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
         return false;
     }
     // Skip binary files quickly.
@@ -192,7 +199,10 @@ mod tests {
     fn parses_byte_units() {
         assert_eq!(parse_byte_amount("512"), Some(512));
         assert_eq!(parse_byte_amount("10kb"), Some(10 * 1024));
-        assert_eq!(parse_byte_amount("1.5mb"), Some((1.5 * 1024.0 * 1024.0) as u64));
+        assert_eq!(
+            parse_byte_amount("1.5mb"),
+            Some((1.5 * 1024.0 * 1024.0) as u64)
+        );
         assert_eq!(parse_byte_amount("2gb"), Some(2 * 1024 * 1024 * 1024));
     }
 }

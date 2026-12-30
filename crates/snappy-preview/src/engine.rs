@@ -13,7 +13,9 @@ use crate::office::{
     preview_docx, preview_odt, preview_pptx, preview_xlsx_table, preview_zip_listing,
 };
 use crate::pdf::{open_pdf_document, PdfPageBitmap, PdfSessionCache};
-use crate::rich::{parse_csv_table, parse_delimited_text, parse_markdown_blocks, rasterize_svg_bytes, MdBlock};
+use crate::rich::{
+    parse_csv_table, parse_delimited_text, parse_markdown_blocks, rasterize_svg_bytes, MdBlock,
+};
 
 #[derive(Debug, Clone)]
 pub struct PreviewMeta {
@@ -61,9 +63,13 @@ impl PreviewContent {
     pub fn plain_text_for_copy(&self) -> Option<String> {
         match self {
             Self::Text { body, .. } => Some(body.clone()),
-            Self::Code { lines, .. } => {
-                Some(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"))
-            }
+            Self::Code { lines, .. } => Some(
+                lines
+                    .iter()
+                    .map(|l| l.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
             Self::Markdown { blocks } => {
                 let mut out = Vec::with_capacity(blocks.len());
                 for b in blocks {
@@ -172,31 +178,70 @@ pub fn generate_preview_with_cache(
         },
         // Office & Document Formats (100% Independent)
         "docx" | "docm" => match preview_docx(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Ok((b, t)) => (
+                b,
+                PreviewContent::Text {
+                    body: t,
+                    monospace: false,
+                },
+            ),
             Err(e) => ("DOCX Preview Error".to_string(), PreviewContent::Error(e)),
         },
         "doc" => match preview_legacy_doc(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Ok((b, t)) => (
+                b,
+                PreviewContent::Text {
+                    body: t,
+                    monospace: false,
+                },
+            ),
             Err(e) => ("DOC Preview Error".to_string(), PreviewContent::Error(e)),
         },
         "rtf" => match preview_rtf(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Ok((b, t)) => (
+                b,
+                PreviewContent::Text {
+                    body: t,
+                    monospace: false,
+                },
+            ),
             Err(e) => ("RTF Preview Error".to_string(), PreviewContent::Error(e)),
         },
         "odt" | "ods" | "odp" => match preview_odt(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
-            Err(e) => ("OpenDocument Preview Error".to_string(), PreviewContent::Error(e)),
+            Ok((b, t)) => (
+                b,
+                PreviewContent::Text {
+                    body: t,
+                    monospace: false,
+                },
+            ),
+            Err(e) => (
+                "OpenDocument Preview Error".to_string(),
+                PreviewContent::Error(e),
+            ),
         },
         "xlsx" | "xlsm" => match preview_xlsx_table(path) {
             Ok((b, c)) => (b, c),
             Err(e) => ("XLSX Preview Error".to_string(), PreviewContent::Error(e)),
         },
         "pptx" | "pptm" => match preview_pptx(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Ok((b, t)) => (
+                b,
+                PreviewContent::Text {
+                    body: t,
+                    monospace: false,
+                },
+            ),
             Err(e) => ("PPTX Preview Error".to_string(), PreviewContent::Error(e)),
         },
         "epub" => match preview_epub(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: false }),
+            Ok((b, t)) => (
+                b,
+                PreviewContent::Text {
+                    body: t,
+                    monospace: false,
+                },
+            ),
             Err(e) => ("EPUB Preview Error".to_string(), PreviewContent::Error(e)),
         },
         // Delimited Tables (Sticky-header structured view)
@@ -241,20 +286,44 @@ pub fn generate_preview_with_cache(
         // ZIP-based Archives & Windows Packages
         "zip" | "jar" | "apk" | "whl" | "nupkg" | "msix" | "xpi" => {
             match preview_zip_listing(path) {
-                Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
-                Err(e) => ("Archive Preview Error".to_string(), PreviewContent::Error(e)),
+                Ok((b, t)) => (
+                    b,
+                    PreviewContent::Text {
+                        body: t,
+                        monospace: true,
+                    },
+                ),
+                Err(e) => (
+                    "Archive Preview Error".to_string(),
+                    PreviewContent::Error(e),
+                ),
             }
         }
         // Windows Shortcuts
         "lnk" => match preview_shortcut(path) {
-            Ok((b, t)) => (b, PreviewContent::Text { body: t, monospace: true }),
-            Err(e) => ("Shortcut Preview Error".to_string(), PreviewContent::Error(e)),
+            Ok((b, t)) => (
+                b,
+                PreviewContent::Text {
+                    body: t,
+                    monospace: true,
+                },
+            ),
+            Err(e) => (
+                "Shortcut Preview Error".to_string(),
+                PreviewContent::Error(e),
+            ),
         },
         // Audio & Video Metadata Inspector
         "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "aac" | "wma" | "mp4" | "mkv"
         | "webm" | "avi" | "mov" | "wmv" | "m4v" => {
             let (b, t) = preview_media_info(path, &ext, size);
-            (b, PreviewContent::Text { body: t, monospace: true })
+            (
+                b,
+                PreviewContent::Text {
+                    body: t,
+                    monospace: true,
+                },
+            )
         }
         // Syntax-Highlighted Code, Configs, Markup & Markdown
         _ if kind == FileKind::Code
@@ -378,24 +447,25 @@ fn preview_virtual_archive_entry(path: &Path, started: Instant) -> PreviewData {
     }
 
     const MAX_ARCHIVE_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
-    let (_fname, bytes) = match snappy_archive::read_archive_entry_bytes(path, MAX_ARCHIVE_PREVIEW_BYTES) {
-        Ok(res) => res,
-        Err(e) => {
-            return PreviewData {
-                meta: PreviewMeta {
-                    path: path.to_path_buf(),
-                    title,
-                    badge: "Archive Entry".to_string(),
-                    size_str: String::new(),
-                    parse_ms: started.elapsed().as_secs_f64() * 1000.0,
-                },
-                content: PreviewContent::Text {
-                    body: e,
-                    monospace: false,
-                },
-            };
-        }
-    };
+    let (_fname, bytes) =
+        match snappy_archive::read_archive_entry_bytes(path, MAX_ARCHIVE_PREVIEW_BYTES) {
+            Ok(res) => res,
+            Err(e) => {
+                return PreviewData {
+                    meta: PreviewMeta {
+                        path: path.to_path_buf(),
+                        title,
+                        badge: "Archive Entry".to_string(),
+                        size_str: String::new(),
+                        parse_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    },
+                    content: PreviewContent::Text {
+                        body: e,
+                        monospace: false,
+                    },
+                };
+            }
+        };
 
     let size = bytes.len() as u64;
     let size_str = format_bytes(size);
@@ -442,9 +512,16 @@ fn preview_virtual_archive_entry(path: &Path, started: Instant) -> PreviewData {
         )
     } else if ext == "csv" || ext == "tsv" {
         let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT_BYTES)]);
-        parse_delimited_text(&text, if ext == "tsv" { '\t' } else { ',' }, if ext == "tsv" { "TSV" } else { "CSV" })
+        parse_delimited_text(
+            &text,
+            if ext == "tsv" { '\t' } else { ',' },
+            if ext == "tsv" { "TSV" } else { "CSV" },
+        )
     } else if kind == FileKind::Code
-        || matches!(ext.as_str(), "md" | "markdown" | "svg" | "reg" | "conf" | "jsonl")
+        || matches!(
+            ext.as_str(),
+            "md" | "markdown" | "svg" | "reg" | "conf" | "jsonl"
+        )
     {
         let probe = &bytes[..bytes.len().min(4096)];
         if probe.contains(&0) {
@@ -488,7 +565,7 @@ fn convert_dynamic_image(img: image::DynamicImage, label: &str) -> (String, Prev
     let rgba_img = resized.to_rgba8();
     let (w, h) = rgba_img.dimensions();
     let mut bgra = rgba_img.into_raw();
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         let r = px[0] as u16;
         let g = px[1] as u16;
         let b = px[2] as u16;
@@ -589,7 +666,11 @@ fn read_text_or_hex(path: &Path, total_size: u64, expect_text: bool) -> (String,
     classify_bytes_text_or_hex(&buf, total_size, expect_text)
 }
 
-fn classify_bytes_text_or_hex(buf: &[u8], total_size: u64, expect_text: bool) -> (String, PreviewContent) {
+fn classify_bytes_text_or_hex(
+    buf: &[u8],
+    total_size: u64,
+    expect_text: bool,
+) -> (String, PreviewContent) {
     let n = buf.len();
     if n == 0 {
         return (
@@ -604,7 +685,9 @@ fn classify_bytes_text_or_hex(buf: &[u8], total_size: u64, expect_text: bool) ->
     // UTF-16LE BOM
     if n >= 2 && buf[0] == 0xFF && buf[1] == 0xFE {
         let u16s: Vec<u16> = buf[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let mut text = String::from_utf16_lossy(&u16s);
@@ -623,7 +706,9 @@ fn classify_bytes_text_or_hex(buf: &[u8], total_size: u64, expect_text: bool) ->
     // UTF-16BE BOM
     if n >= 2 && buf[0] == 0xFE && buf[1] == 0xFF {
         let u16s: Vec<u16> = buf[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         let mut text = String::from_utf16_lossy(&u16s);
@@ -653,7 +738,7 @@ fn classify_bytes_text_or_hex(buf: &[u8], total_size: u64, expect_text: bool) ->
         let slice = if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
             &buf[3..]
         } else {
-            &buf[..]
+            buf
         };
         let mut text = String::from_utf8_lossy(slice).into_owned();
         let lines = text.lines().count();

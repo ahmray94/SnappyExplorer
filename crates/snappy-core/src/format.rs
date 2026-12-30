@@ -25,7 +25,7 @@ pub fn format_count(n: usize) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (idx, &ch) in bytes.iter().enumerate() {
-        if idx > 0 && (bytes.len() - idx) % 3 == 0 {
+        if idx > 0 && (bytes.len() - idx).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch as char);
@@ -51,7 +51,10 @@ pub fn split_breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
                 acc.push('/');
             }
             acc.push_str(seg);
-            result.push((seg.to_string(), PathBuf::from(format!("{archive_part}::{acc}"))));
+            result.push((
+                seg.to_string(),
+                PathBuf::from(format!("{archive_part}::{acc}")),
+            ));
         }
         return result;
     }

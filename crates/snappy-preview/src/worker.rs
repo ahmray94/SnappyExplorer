@@ -24,10 +24,7 @@ pub enum PreviewJob {
 
 #[derive(Debug)]
 pub enum PreviewEvent {
-    FileLoaded {
-        generation: u64,
-        data: PreviewData,
-    },
+    FileLoaded { generation: u64, data: PreviewData },
     PdfPageReady(PdfPageBitmap),
 }
 
@@ -38,6 +35,10 @@ pub struct PreviewWorker {
     tx: Sender<PreviewJob>,
     rx: Receiver<PreviewEvent>,
 }
+
+type NotifyCallback = Option<Box<dyn Fn() + Send + 'static>>;
+type PendingOpen = (u64, PathBuf, f32, NotifyCallback);
+type PageQueueItem = (u64, PathBuf, usize, f32, NotifyCallback);
 
 impl PreviewWorker {
     pub fn spawn() -> Self {
@@ -50,12 +51,10 @@ impl PreviewWorker {
                 let mut pdf_cache: Option<PdfSessionCache> = None;
                 let mut active_doc_gen: u64 = 0;
                 let mut active_doc_path: Option<PathBuf> = None;
-                let mut page_queue: VecDeque<(u64, PathBuf, usize, f32, Option<Box<dyn Fn() + Send + 'static>>)> =
-                    VecDeque::new();
+                let mut page_queue: VecDeque<PageQueueItem> = VecDeque::new();
 
                 loop {
-                    let mut pending_open: Option<(u64, PathBuf, f32, Option<Box<dyn Fn() + Send + 'static>>)> =
-                        None;
+                    let mut pending_open: Option<PendingOpen> = None;
 
                     if page_queue.is_empty() {
                         match req_rx.recv() {
@@ -72,9 +71,7 @@ impl PreviewWorker {
                     if let Some((generation, path, zoom, notify)) = pending_open {
                         active_doc_gen = generation;
                         active_doc_path = Some(path.clone());
-                        page_queue.retain(|(dg, p, _, _, _)| {
-                            *dg == active_doc_gen && p == &path
-                        });
+                        page_queue.retain(|(dg, p, _, _, _)| *dg == active_doc_gen && p == &path);
 
                         let data =
                             generate_preview_with_cache(&path, generation, zoom, &mut pdf_cache);
@@ -134,8 +131,8 @@ fn should_render_pdf_page(
 #[allow(clippy::type_complexity)]
 fn route_job(
     job: PreviewJob,
-    pending_open: &mut Option<(u64, PathBuf, f32, Option<Box<dyn Fn() + Send + 'static>>)>,
-    page_queue: &mut VecDeque<(u64, PathBuf, usize, f32, Option<Box<dyn Fn() + Send + 'static>>)>,
+    pending_open: &mut Option<PendingOpen>,
+    page_queue: &mut VecDeque<PageQueueItem>,
 ) {
     match job {
         PreviewJob::OpenFile {
@@ -198,7 +195,11 @@ mod tests {
         let stream = format!("{color_rgb} rg 0 0 200 200 re f");
         push_obj(
             4,
-            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()).as_bytes(),
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            )
+            .as_bytes(),
         );
 
         let xref_pos = out.len();
@@ -226,10 +227,8 @@ mod tests {
 
     #[test]
     fn preview_engine_handles_all_formats_corrupt_and_unicode_without_panic() {
-        let base = std::env::temp_dir().join(format!(
-            "snappy_preview_stress_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("snappy_preview_stress_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).expect("mkdir");
 
@@ -271,17 +270,50 @@ mod tests {
         std::fs::write(&pe_f, pe_bytes).expect("pe");
         std::fs::write(&uni_f, "Unicode OK ✓".as_bytes()).expect("uni");
 
-        assert!(matches!(generate_preview(&pdf_a).content, PreviewContent::PdfDocument { .. }));
-        assert!(matches!(generate_preview(&pdf_b).content, PreviewContent::PdfDocument { .. }));
-        assert!(matches!(generate_preview(&pdf_bad).content, PreviewContent::Error(_)));
-        assert!(matches!(generate_preview(&base.join("missing.xyz")).content, PreviewContent::Error(_)));
-        assert!(matches!(generate_preview(&png_a).content, PreviewContent::Image { .. }));
-        assert!(matches!(generate_preview(&svg_f).content, PreviewContent::Image { .. }));
-        assert!(matches!(generate_preview(&csv_f).content, PreviewContent::Table { .. }));
-        assert!(matches!(generate_preview(&md_f).content, PreviewContent::Markdown { .. }));
-        assert!(matches!(generate_preview(&u16_f).content, PreviewContent::Text { .. }));
-        assert!(matches!(generate_preview(&pe_f).content, PreviewContent::Text { .. }));
-        assert!(matches!(generate_preview(&uni_f).content, PreviewContent::Text { .. }));
+        assert!(matches!(
+            generate_preview(&pdf_a).content,
+            PreviewContent::PdfDocument { .. }
+        ));
+        assert!(matches!(
+            generate_preview(&pdf_b).content,
+            PreviewContent::PdfDocument { .. }
+        ));
+        assert!(matches!(
+            generate_preview(&pdf_bad).content,
+            PreviewContent::Error(_)
+        ));
+        assert!(matches!(
+            generate_preview(&base.join("missing.xyz")).content,
+            PreviewContent::Error(_)
+        ));
+        assert!(matches!(
+            generate_preview(&png_a).content,
+            PreviewContent::Image { .. }
+        ));
+        assert!(matches!(
+            generate_preview(&svg_f).content,
+            PreviewContent::Image { .. }
+        ));
+        assert!(matches!(
+            generate_preview(&csv_f).content,
+            PreviewContent::Table { .. }
+        ));
+        assert!(matches!(
+            generate_preview(&md_f).content,
+            PreviewContent::Markdown { .. }
+        ));
+        assert!(matches!(
+            generate_preview(&u16_f).content,
+            PreviewContent::Text { .. }
+        ));
+        assert!(matches!(
+            generate_preview(&pe_f).content,
+            PreviewContent::Text { .. }
+        ));
+        assert!(matches!(
+            generate_preview(&uni_f).content,
+            PreviewContent::Text { .. }
+        ));
 
         // Live worker cross-file race stress test:
         // Send OpenFile(gen=2, pdf_b) immediately followed by stale RenderPdfPage(gen=2, pdf_a).
@@ -308,14 +340,21 @@ mod tests {
                     PreviewEvent::FileLoaded { generation, data } => {
                         assert_eq!(generation, 2);
                         assert_eq!(data.meta.path, pdf_b);
-                        if let PreviewContent::PdfDocument { first_page: Some(fp), .. } = data.content {
+                        if let PreviewContent::PdfDocument {
+                            first_page: Some(fp),
+                            ..
+                        } = data.content
+                        {
                             assert_eq!(fp.path, pdf_b);
                             assert_eq!(fp.doc_gen, 2);
                         }
                         got_file_b = true;
                     }
                     PreviewEvent::PdfPageReady(bmp) => {
-                        assert_ne!(bmp.path, pdf_a, "worker leaked stale PDF A page under PDF B gen!");
+                        assert_ne!(
+                            bmp.path, pdf_a,
+                            "worker leaked stale PDF A page under PDF B gen!"
+                        );
                     }
                 }
             } else if got_file_b {

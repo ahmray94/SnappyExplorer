@@ -157,7 +157,12 @@ fn rasterize_page_inner(
 
     // `vello_cpu::Pixmap` is premultiplied RGBA8; swap R <-> B for Direct2D BGRA8 premultiplied.
     let mut bgra = vec![0u8; rgba.len()];
-    for (src, dst) in rgba.chunks_exact(4).zip(bgra.chunks_exact_mut(4)) {
+    for (src, dst) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
+    {
         dst[0] = src[2];
         dst[1] = src[1];
         dst[2] = src[0];

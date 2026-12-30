@@ -66,11 +66,8 @@ impl TagStore {
                 }
             }
         }
-        std::env::var_os("APPDATA").map(|app| {
-            PathBuf::from(app)
-                .join("SnappyExplorer")
-                .join("tags.toml")
-        })
+        std::env::var_os("APPDATA")
+            .map(|app| PathBuf::from(app).join("SnappyExplorer").join("tags.toml"))
     }
 
     fn key(path: &Path) -> String {

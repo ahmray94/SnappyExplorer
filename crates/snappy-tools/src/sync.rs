@@ -53,7 +53,10 @@ fn collect_relative_files(root: &Path, show_hidden: bool) -> HashMap<String, (Pa
                     queue.push_back(e.path);
                 }
             } else if let Ok(rel) = e.path.strip_prefix(root) {
-                map.insert(rel.to_string_lossy().into_owned(), (e.path, e.size, e.modified_ft));
+                map.insert(
+                    rel.to_string_lossy().into_owned(),
+                    (e.path, e.size, e.modified_ft),
+                );
                 if map.len() >= MAX_FILES_PER_SIDE {
                     return map;
                 }

@@ -63,8 +63,8 @@ pub fn convert_images(
         if !src.is_file() {
             continue;
         }
-        let img = image::open(src)
-            .map_err(|e| format!("Failed decoding {}: {e}", src.display()))?;
+        let img =
+            image::open(src).map_err(|e| format!("Failed decoding {}: {e}", src.display()))?;
         let processed = match max_dim {
             Some(limit) if img.width() > limit || img.height() > limit => {
                 img.thumbnail(limit, limit)
@@ -119,14 +119,17 @@ mod tests {
         let img = ImageBuffer::from_pixel(64, 32, Rgba([20u8, 140, 220, 255]));
         img.save(&src).expect("save png");
 
-        let converted =
-            convert_images(&[src.clone()], ImageTargetFormat::Jpeg, None).expect("to jpg");
+        let converted = convert_images(std::slice::from_ref(&src), ImageTargetFormat::Jpeg, None)
+            .expect("to jpg");
         assert_eq!(converted.len(), 1);
         assert!(converted[0].exists());
-        assert_eq!(converted[0].extension().and_then(|e| e.to_str()), Some("jpg"));
+        assert_eq!(
+            converted[0].extension().and_then(|e| e.to_str()),
+            Some("jpg")
+        );
 
-        let resized =
-            convert_images(&[src.clone()], ImageTargetFormat::Png, Some(16)).expect("resize");
+        let resized = convert_images(std::slice::from_ref(&src), ImageTargetFormat::Png, Some(16))
+            .expect("resize");
         assert_eq!(resized.len(), 1);
         let decoded = image::open(&resized[0]).expect("open resized");
         assert!(decoded.width() <= 16 && decoded.height() <= 16);

@@ -147,7 +147,9 @@ fn has_invalid_windows_chars(name: &str) -> bool {
         || trimmed == "."
         || trimmed == ".."
         || trimmed.ends_with('.')
-        || trimmed.chars().any(|c| INVALID.contains(&c) || c.is_control())
+        || trimmed
+            .chars()
+            .any(|c| INVALID.contains(&c) || c.is_control())
 }
 
 pub fn preview_batch_rename(paths: &[PathBuf], rule: &RenameRule) -> Vec<RenamePreviewItem> {
@@ -202,7 +204,9 @@ pub fn preview_batch_rename(paths: &[PathBuf], rule: &RenameRule) -> Vec<RenameP
         let mut stem = orig_stem.clone();
         if !rule.find.is_empty() {
             if let Some(Ok(re)) = &compiled_regex {
-                stem = re.replace_all(&stem, expanded_replace.as_str()).into_owned();
+                stem = re
+                    .replace_all(&stem, expanded_replace.as_str())
+                    .into_owned();
             } else if !rule.use_regex {
                 if rule.case_sensitive {
                     stem = stem.replace(&rule.find, &expanded_replace);
@@ -215,7 +219,9 @@ pub fn preview_batch_rename(paths: &[PathBuf], rule: &RenameRule) -> Vec<RenameP
                             .case_insensitive(true)
                             .build()
                         {
-                            stem = re.replace_all(&stem, expanded_replace.as_str()).into_owned();
+                            stem = re
+                                .replace_all(&stem, expanded_replace.as_str())
+                                .into_owned();
                         }
                     } else {
                         let _ = stem_low;
@@ -268,8 +274,8 @@ pub fn preview_batch_rename(paths: &[PathBuf], rule: &RenameRule) -> Vec<RenameP
         } else if changed {
             let lower_key = PathBuf::from(new_path.to_string_lossy().to_ascii_lowercase());
             *target_counts.entry(lower_key).or_insert(0) += 1;
-            let old_lower = PathBuf::from(old_path.to_string_lossy().to_ascii_lowercase());
-            let same_file_case_change = old_lower == PathBuf::from(new_path.to_string_lossy().to_ascii_lowercase());
+            let same_file_case_change = old_path.to_string_lossy().to_ascii_lowercase()
+                == new_path.to_string_lossy().to_ascii_lowercase();
             if !same_file_case_change && new_path.exists() && !old_set.contains(&new_path) {
                 conflict = Some("Already exists".to_string());
             }

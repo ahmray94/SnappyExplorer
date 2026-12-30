@@ -115,10 +115,8 @@ fn parse_rtf_bytes(data: &[u8], max_chars: usize) -> String {
                     continue;
                 }
                 if !next.is_ascii_alphabetic() {
-                    if next == b'\r' || next == b'\n' {
-                        if skip_depth.is_none() {
-                            out.push('\n');
-                        }
+                    if (next == b'\r' || next == b'\n') && skip_depth.is_none() {
+                        out.push('\n');
                     }
                     i += 1;
                     continue;
@@ -257,7 +255,8 @@ pub fn preview_csv(path: &Path, delim: char) -> Result<(String, String), String>
         }
         out.push('\n');
         if r_idx == 0 && rows.len() > 1 {
-            let sep_len: usize = col_widths.iter().sum::<usize>() + col_widths.len().saturating_sub(1) * 3;
+            let sep_len: usize =
+                col_widths.iter().sum::<usize>() + col_widths.len().saturating_sub(1) * 3;
             out.push_str(&"─".repeat(sep_len.min(120)));
             out.push('\n');
         }
@@ -265,7 +264,10 @@ pub fn preview_csv(path: &Path, delim: char) -> Result<(String, String), String>
 
     let kind = if delim == '\t' { "TSV" } else { "CSV" };
     Ok((
-        format!("{kind} Table (Independent Viewer)  •  {} rows shown", rows.len()),
+        format!(
+            "{kind} Table (Independent Viewer)  •  {} rows shown",
+            rows.len()
+        ),
         if out.is_empty() {
             "(Empty table)".to_string()
         } else {
@@ -302,7 +304,8 @@ fn split_delimited_line(line: &str, delim: char) -> Vec<String> {
 /// Independent EPUB e-book inspector (ZIP + HTML text stripping).
 pub fn preview_epub(path: &Path) -> Result<(String, String), String> {
     let file = File::open(path).map_err(|e| format!("Cannot open EPUB: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid EPUB archive: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Invalid EPUB archive: {e}"))?;
 
     let mut chapters: Vec<String> = (0..archive.len())
         .filter_map(|i| {
@@ -334,7 +337,10 @@ pub fn preview_epub(path: &Path) -> Result<(String, String), String> {
     }
 
     Ok((
-        format!("EPUB E-Book (Independent Parser)  •  {} chapters", chapters.len()),
+        format!(
+            "EPUB E-Book (Independent Parser)  •  {} chapters",
+            chapters.len()
+        ),
         if out.is_empty() {
             "(No readable XHTML chapters found)".to_string()
         } else {
@@ -361,7 +367,10 @@ fn strip_html_tags(html: &str, max_chars: usize) -> String {
             let low = tag.trim().to_ascii_lowercase();
             if low.starts_with("style") || low.starts_with("script") || low.starts_with("head") {
                 in_skip = true;
-            } else if low.starts_with("/style") || low.starts_with("/script") || low.starts_with("/head") {
+            } else if low.starts_with("/style")
+                || low.starts_with("/script")
+                || low.starts_with("/head")
+            {
                 in_skip = false;
             } else if matches!(
                 low.split_whitespace().next().unwrap_or(""),
@@ -449,15 +458,17 @@ pub fn preview_shortcut(path: &Path) -> Result<(String, String), String> {
     }
 
     let mut u16_cur = String::new();
-    for chunk in raw.chunks_exact(2) {
+    for chunk in raw.as_chunks::<2>().0 {
         let code = u16::from_le_bytes([chunk[0], chunk[1]]);
         if (0x20..=0x7E).contains(&code) {
             u16_cur.push(code as u8 as char);
         } else {
-            if u16_cur.contains(":\\") || u16_cur.starts_with("\\\\") || u16_cur.starts_with("http") {
-                if !targets.contains(&u16_cur) {
-                    targets.push(u16_cur.clone());
-                }
+            if (u16_cur.contains(":\\")
+                || u16_cur.starts_with("\\\\")
+                || u16_cur.starts_with("http"))
+                && !targets.contains(&u16_cur)
+            {
+                targets.push(u16_cur.clone());
             }
             u16_cur.clear();
         }
@@ -492,7 +503,11 @@ pub fn preview_media_info(path: &Path, ext: &str, total_size: u64) -> (String, S
                     lines.push(format!("Sample:   {sample_rate} Hz ({bits}-bit PCM)"));
                     if byte_rate > 0 {
                         let secs = total_size.saturating_sub(44) as f64 / byte_rate as f64;
-                        lines.push(format!("Duration: {:02}:{:02}", (secs as u64) / 60, (secs as u64) % 60));
+                        lines.push(format!(
+                            "Duration: {:02}:{:02}",
+                            (secs as u64) / 60,
+                            (secs as u64) % 60
+                        ));
                     }
                 }
                 "mp3" if n >= 10 && &head[0..3] == b"ID3" => {
@@ -524,11 +539,7 @@ pub fn preview_media_info(path: &Path, ext: &str, total_size: u64) -> (String, S
                         }
                     }
                     if let Some((dur_s,)) = parse_mp4_mvhd_duration(&head) {
-                        lines.push(format!(
-                            "Duration: {:02}:{:02}",
-                            dur_s / 60,
-                            dur_s % 60
-                        ));
+                        lines.push(format!("Duration: {:02}:{:02}", dur_s / 60, dur_s % 60));
                     }
                 }
                 _ => {}
@@ -549,7 +560,8 @@ fn find_id3_frame(data: &[u8], id: &[u8; 4]) -> Option<String> {
     if pos + 11 >= data.len() {
         return None;
     }
-    let size = u32::from_be_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
+    let size =
+        u32::from_be_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
     let start = pos + 10;
     let end = (start + size).min(data.len());
     if end <= start + 1 {
@@ -564,7 +576,9 @@ fn find_id3_frame(data: &[u8], id: &[u8; 4]) -> Option<String> {
             payload
         };
         let u16s: Vec<u16> = slice
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&v| v != 0)
             .collect();
@@ -574,7 +588,11 @@ fn find_id3_frame(data: &[u8], id: &[u8; 4]) -> Option<String> {
         String::from_utf8_lossy(trim).into_owned()
     };
     let clean = text.trim().to_string();
-    if clean.is_empty() { None } else { Some(clean) }
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
 }
 
 fn parse_mp4_mvhd_duration(data: &[u8]) -> Option<(u64,)> {
@@ -584,13 +602,28 @@ fn parse_mp4_mvhd_duration(data: &[u8]) -> Option<(u64,)> {
     }
     let version = data[pos + 4];
     if version == 0 && pos + 24 <= data.len() {
-        let timescale = u32::from_be_bytes([data[pos + 16], data[pos + 17], data[pos + 18], data[pos + 19]]) as u64;
-        let duration = u32::from_be_bytes([data[pos + 20], data[pos + 21], data[pos + 22], data[pos + 23]]) as u64;
-        if timescale > 0 {
-            return Some((duration / timescale,));
+        let timescale = u32::from_be_bytes([
+            data[pos + 16],
+            data[pos + 17],
+            data[pos + 18],
+            data[pos + 19],
+        ]) as u64;
+        let duration = u32::from_be_bytes([
+            data[pos + 20],
+            data[pos + 21],
+            data[pos + 22],
+            data[pos + 23],
+        ]) as u64;
+        if let Some(secs) = duration.checked_div(timescale) {
+            return Some((secs,));
         }
     } else if version == 1 && pos + 36 <= data.len() {
-        let timescale = u32::from_be_bytes([data[pos + 24], data[pos + 25], data[pos + 26], data[pos + 27]]) as u64;
+        let timescale = u32::from_be_bytes([
+            data[pos + 24],
+            data[pos + 25],
+            data[pos + 26],
+            data[pos + 27],
+        ]) as u64;
         let duration = u64::from_be_bytes([
             data[pos + 28],
             data[pos + 29],
@@ -601,8 +634,8 @@ fn parse_mp4_mvhd_duration(data: &[u8]) -> Option<(u64,)> {
             data[pos + 34],
             data[pos + 35],
         ]);
-        if timescale > 0 {
-            return Some((duration / timescale,));
+        if let Some(secs) = duration.checked_div(timescale) {
+            return Some((secs,));
         }
     }
     None

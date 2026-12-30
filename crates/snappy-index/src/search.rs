@@ -111,12 +111,8 @@ impl SearchWorker {
 
                     if hwnd_val != 0 {
                         unsafe {
-                            let _ = PostMessageW(
-                                HWND(hwnd_val as *mut _),
-                                msg,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
+                            let _ =
+                                PostMessageW(HWND(hwnd_val as *mut _), msg, WPARAM(0), LPARAM(0));
                         }
                     }
                 }
@@ -192,7 +188,9 @@ fn run_recursive_walk(
             }
 
             let is_match = match mode {
-                IndexMode::FlatView => !entry.is_dir && (query.is_empty() || query.matches_entry(&entry)),
+                IndexMode::FlatView => {
+                    !entry.is_dir && (query.is_empty() || query.matches_entry(&entry))
+                }
                 IndexMode::RecursiveSearch => query.matches_entry(&entry),
             };
 

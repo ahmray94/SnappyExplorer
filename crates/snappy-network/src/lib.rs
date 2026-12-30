@@ -66,10 +66,8 @@ pub fn discover_wsl_distros() -> Vec<QuickPlace> {
         child_wide.push(0);
 
         let mut hchild = HKEY::default();
-        if unsafe {
-            RegOpenKeyExW(root, PCWSTR(child_wide.as_ptr()), 0, KEY_READ, &mut hchild)
-        }
-        .is_err()
+        if unsafe { RegOpenKeyExW(root, PCWSTR(child_wide.as_ptr()), 0, KEY_READ, &mut hchild) }
+            .is_err()
         {
             continue;
         }
@@ -97,7 +95,9 @@ pub fn discover_wsl_distros() -> Vec<QuickPlace> {
 
         if qres.is_ok() && val_type == REG_SZ && data_len >= 2 {
             let u16_slice: Vec<u16> = data[..data_len as usize]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             let trim_len = u16_slice
@@ -181,18 +181,12 @@ mod tests {
             to_wsl_path(Path::new(r"C:\Users\Demo\main.rs")),
             Some("/mnt/c/Users/Demo/main.rs".to_string())
         );
-        assert_eq!(
-            to_wsl_path(Path::new(r"D:\")),
-            Some("/mnt/d".to_string())
-        );
+        assert_eq!(to_wsl_path(Path::new(r"D:\")), Some("/mnt/d".to_string()));
         assert_eq!(
             to_wsl_path(Path::new(r"\\wsl.localhost\Ubuntu\home\me")),
             Some("/home/me".to_string())
         );
-        assert_eq!(
-            to_posix_path(Path::new(r"C:\a\b\c.txt")),
-            "C:/a/b/c.txt"
-        );
+        assert_eq!(to_posix_path(Path::new(r"C:\a\b\c.txt")), "C:/a/b/c.txt");
         assert_eq!(
             to_relative_posix_path(Path::new(r"C:\repo"), Path::new(r"C:\repo\src\lib.rs")),
             Some("src/lib.rs".to_string())

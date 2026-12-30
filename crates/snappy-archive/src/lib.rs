@@ -56,10 +56,7 @@ pub fn parse_virtual_path(path: &Path) -> Option<(PathBuf, String)> {
         return None;
     }
     let inner_raw = &raw[idx + VIRTUAL_SEP.len()..];
-    let inner = inner_raw
-        .replace('\\', "/")
-        .trim_matches('/')
-        .to_string();
+    let inner = inner_raw.replace('\\', "/").trim_matches('/').to_string();
     Some((PathBuf::from(archive_str), inner))
 }
 
@@ -329,15 +326,17 @@ pub fn read_archive_entry_bytes(
         ArchiveFormat::Zip => {
             let file = File::open(&archive_path)
                 .map_err(|e| format!("Cannot open {}: {e}", archive_path.display()))?;
-            let mut zip = ZipArchive::new(BufReader::new(file))
-                .map_err(|e| format!("Invalid ZIP: {e}"))?;
+            let mut zip =
+                ZipArchive::new(BufReader::new(file)).map_err(|e| format!("Invalid ZIP: {e}"))?;
             let mut target_idx = None;
             for i in 0..zip.len() {
                 if let Ok(entry) = zip.by_index_raw(i) {
                     let (norm, _) = normalize_inner_entry(entry.name());
                     if norm == inner {
                         if entry.is_dir() {
-                            return Err("Selected entry is a folder inside the archive.".to_string());
+                            return Err(
+                                "Selected entry is a folder inside the archive.".to_string()
+                            );
                         }
                         target_idx = Some(i);
                         break;
@@ -368,7 +367,8 @@ pub fn read_archive_entry_bytes(
                 let (norm, _) = normalize_inner_entry(&info.path);
                 if norm == inner {
                     if info.is_dir {
-                        err_dir = Some("Selected entry is a folder inside the archive.".to_string());
+                        err_dir =
+                            Some("Selected entry is a folder inside the archive.".to_string());
                         return Ok(false);
                     }
                     let mut buf = Vec::new();
@@ -451,9 +451,7 @@ pub fn extract_archive(
 fn match_prefix<'a>(entry_norm: &'a str, prefix: Option<&str>) -> Option<&'a str> {
     match prefix {
         None => Some(entry_norm),
-        Some(p) if entry_norm == p => {
-            Some(entry_norm.rsplit('/').next().unwrap_or(entry_norm))
-        }
+        Some(p) if entry_norm == p => Some(entry_norm.rsplit('/').next().unwrap_or(entry_norm)),
         Some(p) => {
             let p_slash = format!("{p}/");
             entry_norm.strip_prefix(&p_slash)
@@ -468,8 +466,7 @@ fn extract_zip(
 ) -> Result<usize, String> {
     let file = File::open(archive_path)
         .map_err(|e| format!("Cannot open {}: {e}", archive_path.display()))?;
-    let mut zip =
-        ZipArchive::new(BufReader::new(file)).map_err(|e| format!("Invalid ZIP: {e}"))?;
+    let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| format!("Invalid ZIP: {e}"))?;
 
     let mut extracted = 0usize;
     for i in 0..zip.len() {
@@ -564,10 +561,13 @@ pub fn compress_to_zip(sources: &[PathBuf], dest_zip: &Path) -> Result<usize, St
         return Err("No items selected to compress.".to_string());
     }
     if dest_zip.exists() {
-        return Err(format!("Destination already exists: {}", dest_zip.display()));
+        return Err(format!(
+            "Destination already exists: {}",
+            dest_zip.display()
+        ));
     }
-    let file = File::create(dest_zip)
-        .map_err(|e| format!("Cannot create {}: {e}", dest_zip.display()))?;
+    let file =
+        File::create(dest_zip).map_err(|e| format!("Cannot create {}: {e}", dest_zip.display()))?;
     let mut writer = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut count = 0usize;
@@ -627,8 +627,7 @@ fn add_file_to_zip(
     writer
         .start_file(archive_name, options)
         .map_err(|e| format!("ZIP start_file failed for {archive_name}: {e}"))?;
-    let mut input =
-        File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let mut input = File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
     std::io::copy(&mut input, writer)
         .map_err(|e| format!("Failed writing {archive_name} to ZIP: {e}"))?;
     Ok(())
@@ -664,10 +663,8 @@ mod tests {
     use flate2::Compression;
 
     fn temp_test_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "snappy_archive_test_{tag}_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("snappy_archive_test_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
@@ -699,7 +696,8 @@ mod tests {
         std::fs::write(src_dir.join("src").join("main.rs"), b"fn main() {}").expect("write main");
 
         let zip_path = base.join("out.zip");
-        let written = compress_to_zip(&[src_dir.clone()], &zip_path).expect("compress zip");
+        let written =
+            compress_to_zip(std::slice::from_ref(&src_dir), &zip_path).expect("compress zip");
         assert_eq!(written, 2);
 
         let vfs = ArchiveVfs;
@@ -715,11 +713,9 @@ mod tests {
             .expect("list project");
         assert_eq!(proj_items.len(), 2);
 
-        let (fname, bytes) = read_archive_entry_bytes(
-            &make_virtual_path(&zip_path, "project/src/main.rs"),
-            4096,
-        )
-        .expect("read entry");
+        let (fname, bytes) =
+            read_archive_entry_bytes(&make_virtual_path(&zip_path, "project/src/main.rs"), 4096)
+                .expect("read entry");
         assert_eq!(fname, "main.rs");
         assert_eq!(bytes, b"fn main() {}");
 
@@ -787,16 +783,24 @@ mod tests {
         std::fs::write(&bad_tgz, b"not a gzip stream").expect("write bad tgz");
 
         let vfs = ArchiveVfs;
-        assert!(vfs.list_dir(&make_virtual_path(&bad_zip, ""), true).is_err());
-        assert!(vfs.list_dir(&make_virtual_path(&bad_tgz, ""), true).is_err());
-        assert!(vfs.list_dir(&make_virtual_path(&base.join("nope.zip"), ""), true).is_err());
+        assert!(vfs
+            .list_dir(&make_virtual_path(&bad_zip, ""), true)
+            .is_err());
+        assert!(vfs
+            .list_dir(&make_virtual_path(&bad_tgz, ""), true)
+            .is_err());
+        assert!(vfs
+            .list_dir(&make_virtual_path(&base.join("nope.zip"), ""), true)
+            .is_err());
         assert!(extract_archive(&bad_zip, &base.join("out"), None).is_err());
 
         let uni_file = base.join("résumé_日本語.txt");
         std::fs::write(&uni_file, "UTF-8 inside ZIP ✓".as_bytes()).expect("write uni");
         let uni_zip = base.join("uni.zip");
         assert_eq!(compress_to_zip(&[uni_file], &uni_zip).expect("zip uni"), 1);
-        let listed = vfs.list_dir(&make_virtual_path(&uni_zip, ""), true).expect("list uni");
+        let listed = vfs
+            .list_dir(&make_virtual_path(&uni_zip, ""), true)
+            .expect("list uni");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "résumé_日本語.txt");
         let (_, bytes) = read_archive_entry_bytes(&listed[0].path, 1024).expect("read uni");

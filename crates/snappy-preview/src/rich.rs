@@ -70,7 +70,10 @@ pub fn parse_delimited_text(text: &str, delim: char, label: &str) -> (String, Pr
     }
 
     let sheet_note = if total_lines > MAX_TABLE_ROWS + 1 {
-        format!("Showing first {MAX_TABLE_ROWS} of {} data rows", total_lines - 1)
+        format!(
+            "Showing first {MAX_TABLE_ROWS} of {} data rows",
+            total_lines - 1
+        )
     } else {
         format!("{} rows × {col_count} cols", all_rows.len())
     };
@@ -309,7 +312,9 @@ pub fn rasterize_svg_bytes(bytes: &[u8]) -> Option<(String, PreviewContent)> {
                 let cy = map_y(parse_attr_f32(attrs, "cy").unwrap_or(0.0));
                 let r = parse_attr_f32(attrs, "r").unwrap_or(0.0) * scale;
                 if r > 0.0 {
-                    fill_ellipse_px(&mut bgra, out_w, out_h, cx, cy, r, r, fill, stroke, stroke_w);
+                    fill_ellipse_px(
+                        &mut bgra, out_w, out_h, cx, cy, r, r, fill, stroke, stroke_w,
+                    );
                     drawn_shapes += 1;
                 }
             }
@@ -319,7 +324,9 @@ pub fn rasterize_svg_bytes(bytes: &[u8]) -> Option<(String, PreviewContent)> {
                 let rx = parse_attr_f32(attrs, "rx").unwrap_or(0.0) * scale;
                 let ry = parse_attr_f32(attrs, "ry").unwrap_or(0.0) * scale;
                 if rx > 0.0 && ry > 0.0 {
-                    fill_ellipse_px(&mut bgra, out_w, out_h, cx, cy, rx, ry, fill, stroke, stroke_w);
+                    fill_ellipse_px(
+                        &mut bgra, out_w, out_h, cx, cy, rx, ry, fill, stroke, stroke_w,
+                    );
                     drawn_shapes += 1;
                 }
             }
@@ -329,7 +336,17 @@ pub fn rasterize_svg_bytes(bytes: &[u8]) -> Option<(String, PreviewContent)> {
                 let x2 = map_x(parse_attr_f32(attrs, "x2").unwrap_or(0.0));
                 let y2 = map_y(parse_attr_f32(attrs, "y2").unwrap_or(0.0));
                 if stroke[3] > 0 {
-                    draw_line_px(&mut bgra, out_w, out_h, x1, y1, x2, y2, stroke_w.max(1.0), stroke);
+                    draw_line_px(
+                        &mut bgra,
+                        out_w,
+                        out_h,
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        stroke_w.max(1.0),
+                        stroke,
+                    );
                     drawn_shapes += 1;
                 }
             }
@@ -341,7 +358,9 @@ pub fn rasterize_svg_bytes(bytes: &[u8]) -> Option<(String, PreviewContent)> {
                         .filter_map(|s| s.parse::<f32>().ok())
                         .collect();
                     let pts: Vec<(f32, f32)> = nums
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|c| (map_x(c[0]), map_y(c[1])))
                         .collect();
                     if pts.len() >= 2 {
@@ -391,7 +410,11 @@ pub fn rasterize_svg_bytes(bytes: &[u8]) -> Option<(String, PreviewContent)> {
     }
 
     Some((
-        format!("SVG Vector Preview (Native)  •  {} × {}  •  {drawn_shapes} shapes", vw.round() as u32, vh.round() as u32),
+        format!(
+            "SVG Vector Preview (Native)  •  {} × {}  •  {drawn_shapes} shapes",
+            vw.round() as u32,
+            vh.round() as u32
+        ),
         PreviewContent::Image {
             rgba: bgra,
             width: out_w,
@@ -515,6 +538,7 @@ fn blend_px(buf: &mut [u8], w: u32, h: u32, x: i32, y: i32, rgba: [u8; 4]) {
     buf[idx + 3] = (sa + (buf[idx + 3] as u32 * inv) / 255).min(255) as u8;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill_rect_px(buf: &mut [u8], w: u32, h: u32, x: f32, y: f32, rw: f32, rh: f32, rgba: [u8; 4]) {
     if rgba[3] == 0 {
         return;
@@ -600,7 +624,11 @@ fn draw_line_px(
 }
 
 fn fill_polygon_px(buf: &mut [u8], w: u32, h: u32, pts: &[(f32, f32)], rgba: [u8; 4]) {
-    let min_y = pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min).max(0.0) as i32;
+    let min_y = pts
+        .iter()
+        .map(|p| p.1)
+        .fold(f32::INFINITY, f32::min)
+        .max(0.0) as i32;
     let max_y = pts
         .iter()
         .map(|p| p.1)
@@ -619,7 +647,7 @@ fn fill_polygon_px(buf: &mut [u8], w: u32, h: u32, pts: &[(f32, f32)], rgba: [u8
             }
         }
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             let x0 = pair[0].floor().max(0.0) as i32;
             let x1 = pair[1].ceil().min(w as f32) as i32;
             for x in x0..x1 {
@@ -635,7 +663,11 @@ mod tests {
 
     #[test]
     fn parses_csv_into_structured_table() {
-        let (badge, content) = parse_delimited_text("Name,Role,Score\nAda,Eng,100\n\"Linus, T\",Arch,99\n", ',', "CSV");
+        let (badge, content) = parse_delimited_text(
+            "Name,Role,Score\nAda,Eng,100\n\"Linus, T\",Arch,99\n",
+            ',',
+            "CSV",
+        );
         assert!(badge.contains("2 rows"));
         match content {
             PreviewContent::Table { headers, rows, .. } => {
@@ -651,7 +683,13 @@ mod tests {
     fn parses_markdown_headings_bullets_and_code() {
         let md = "# Title\n\nSome **bold** [link](https://x.com)\n- One\n> Note\n```rust\nlet x = 1;\n```\n---\n";
         let blocks = parse_markdown_blocks(md);
-        assert_eq!(blocks[0], MdBlock::Heading { level: 1, text: "Title".into() });
+        assert_eq!(
+            blocks[0],
+            MdBlock::Heading {
+                level: 1,
+                text: "Title".into()
+            }
+        );
         assert_eq!(blocks[1], MdBlock::Paragraph("Some bold link".into()));
         assert_eq!(blocks[2], MdBlock::Bullet("One".into()));
         assert_eq!(blocks[3], MdBlock::Quote("Note".into()));
@@ -665,9 +703,14 @@ mod tests {
         let (badge, content) = rasterize_svg_bytes(svg).expect("svg rasterize");
         assert!(badge.contains("2 shapes"));
         match content {
-            PreviewContent::Image { rgba, width, height, .. } => {
+            PreviewContent::Image {
+                rgba,
+                width,
+                height,
+                ..
+            } => {
                 assert!(width > 0 && height > 0);
-                assert!(rgba.chunks_exact(4).any(|px| px[3] > 0));
+                assert!(rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
             }
             _ => panic!("expected Image"),
         }

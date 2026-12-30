@@ -12,7 +12,7 @@ use snappy_fs::list_directory;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, INVALID_HANDLE_VALUE, LPARAM, WPARAM};
 use windows::Win32::Storage::FileSystem::{
-    FindClose, FindFirstFileExW, FindNextFileW, FindExInfoBasic, FindExSearchNameMatch,
+    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH,
     WIN32_FIND_DATAW,
 };
@@ -134,7 +134,15 @@ fn squarify_slice(
             });
             cy += ch;
         }
-        squarify_slice(&items[best_end..], total - row_sum, x + rw, y, w - rw, h, out);
+        squarify_slice(
+            &items[best_end..],
+            total - row_sum,
+            x + rw,
+            y,
+            w - rw,
+            h,
+            out,
+        );
     } else {
         let rh = (h * frac).max(1.0);
         let mut cx = x;
@@ -149,7 +157,15 @@ fn squarify_slice(
             });
             cx += cw;
         }
-        squarify_slice(&items[best_end..], total - row_sum, x, y + rh, w, h - rh, out);
+        squarify_slice(
+            &items[best_end..],
+            total - row_sum,
+            x,
+            y + rh,
+            w,
+            h - rh,
+            out,
+        );
     }
 }
 
@@ -189,7 +205,7 @@ fn scan_treemap(root: &Path, show_hidden: bool, cancel: &AtomicBool) -> TreemapD
         }
     }
 
-    items.sort_by(|a, b| b.size.cmp(&a.size));
+    items.sort_by_key(|i| std::cmp::Reverse(i.size));
     items.truncate(48);
     let total_bytes = items.iter().map(|i| i.size).sum();
 
@@ -342,7 +358,14 @@ impl TreemapWorker {
         }
     }
 
-    pub fn request(&self, generation: u64, root: PathBuf, show_hidden: bool, hwnd: isize, msg: u32) {
+    pub fn request(
+        &self,
+        generation: u64,
+        root: PathBuf,
+        show_hidden: bool,
+        hwnd: isize,
+        msg: u32,
+    ) {
         self.latest_gen.store(generation, Ordering::SeqCst);
         self.cancel_flag.store(true, Ordering::SeqCst);
         let _ = self.tx.send(TreemapReq {
@@ -370,9 +393,27 @@ mod tests {
     #[test]
     fn squarify_produces_bounded_nonzero_rects() {
         let items = vec![
-            TreemapItem { name: "a".into(), path: "a".into(), size: 600, is_dir: true, color_idx: 0 },
-            TreemapItem { name: "b".into(), path: "b".into(), size: 300, is_dir: true, color_idx: 1 },
-            TreemapItem { name: "c".into(), path: "c".into(), size: 100, is_dir: false, color_idx: 2 },
+            TreemapItem {
+                name: "a".into(),
+                path: "a".into(),
+                size: 600,
+                is_dir: true,
+                color_idx: 0,
+            },
+            TreemapItem {
+                name: "b".into(),
+                path: "b".into(),
+                size: 300,
+                is_dir: true,
+                color_idx: 1,
+            },
+            TreemapItem {
+                name: "c".into(),
+                path: "c".into(),
+                size: 100,
+                is_dir: false,
+                color_idx: 2,
+            },
         ];
         let rects = squarify(&items, 10.0, 20.0, 800.0, 400.0);
         assert_eq!(rects.len(), 3);

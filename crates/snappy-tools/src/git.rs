@@ -71,9 +71,7 @@ pub fn read_git_branch(repo_root: &Path) -> Option<String> {
     let head = std::fs::read_to_string(head_path).ok()?;
     let trimmed = head.trim();
     if let Some(ref_path) = trimmed.strip_prefix("ref: ") {
-        let branch = ref_path
-            .strip_prefix("refs/heads/")
-            .unwrap_or(ref_path);
+        let branch = ref_path.strip_prefix("refs/heads/").unwrap_or(ref_path);
         return Some(branch.to_string());
     }
     if trimmed.len() >= 7 {
@@ -243,7 +241,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("snappy_git_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".git")).expect("mkdir .git");
-        std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+        std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/main\n")
+            .expect("write HEAD");
         assert_eq!(find_git_root(&dir), Some(dir.clone()));
         assert_eq!(read_git_branch(&dir), Some("main".to_string()));
         let _ = std::fs::remove_dir_all(&dir);

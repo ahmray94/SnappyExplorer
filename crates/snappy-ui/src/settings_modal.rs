@@ -40,7 +40,10 @@ pub fn draw_settings_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout
             1,
             0,
             "UI & Preview Font Scale",
-            format!("{}%  (Click to cycle)", (cfg.font_scale * 100.0).round() as i32),
+            format!(
+                "{}%  (Click to cycle)",
+                (cfg.font_scale * 100.0).round() as i32
+            ),
             (cfg.font_scale - 1.0).abs() > 0.02,
         ),
         (
@@ -97,7 +100,12 @@ pub fn draw_settings_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout
             1,
             3,
             "Auto-Check GitHub Updates",
-            if cfg.auto_check_updates { "Enabled" } else { "Manual Only" }.to_string(),
+            if cfg.auto_check_updates {
+                "Enabled"
+            } else {
+                "Manual Only"
+            }
+            .to_string(),
             cfg.auto_check_updates,
         ),
         (

@@ -261,7 +261,10 @@ mod tests {
         cfg.record_recent_folder(&b);
         cfg.record_recent_folder(std::path::Path::new(r"c:\alpha"));
         assert_eq!(cfg.recent_folders.len(), 2);
-        assert_eq!(cfg.recent_folders[0].to_string_lossy().to_ascii_lowercase(), r"c:\alpha");
+        assert_eq!(
+            cfg.recent_folders[0].to_string_lossy().to_ascii_lowercase(),
+            r"c:\alpha"
+        );
 
         // Use pure in-memory helper so unit tests NEVER pollute real %APPDATA%\config.toml.
         assert!(cfg.toggle_pinned_in_memory(&a));

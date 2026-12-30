@@ -23,8 +23,16 @@ fn read_default_sz(subkey: &str) -> Option<String> {
 fn read_named_sz(subkey: &str, name: Option<&str>) -> Option<String> {
     let key_w = wide_null(OsStr::new(subkey));
     let mut hkey = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key_w.as_ptr()), 0, KEY_READ, &mut hkey) }
-        .is_err()
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_w.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    }
+    .is_err()
     {
         return None;
     }
@@ -54,7 +62,9 @@ fn read_named_sz(subkey: &str, name: Option<&str>) -> Option<String> {
 
     if res.is_ok() && typ == REG_SZ && len >= 2 {
         let u16s: Vec<u16> = buf[..len as usize]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let end = u16s.iter().position(|&c| c == 0).unwrap_or(u16s.len());

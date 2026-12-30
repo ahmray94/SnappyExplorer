@@ -104,7 +104,7 @@ fn decode_thumb(path: &PathBuf) -> Option<(Vec<u8>, u32, u32)> {
     let thumb = img.thumbnail(THUMB_MAX_W, THUMB_MAX_H).to_rgba8();
     let (w, h) = thumb.dimensions();
     let mut bgra = thumb.into_raw();
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         let r = px[0] as u16;
         let g = px[1] as u16;
         let b = px[2] as u16;

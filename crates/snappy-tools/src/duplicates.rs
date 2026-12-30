@@ -21,7 +21,8 @@ pub struct DuplicateGroup {
 
 impl DuplicateGroup {
     pub fn wasted_bytes(&self) -> u64 {
-        self.size.saturating_mul(self.files.len().saturating_sub(1) as u64)
+        self.size
+            .saturating_mul(self.files.len().saturating_sub(1) as u64)
     }
 }
 
@@ -133,7 +134,7 @@ pub fn find_duplicates(root: &Path, show_hidden: bool, cancel: &AtomicBool) -> D
         }
     }
 
-    groups.sort_by(|a, b| b.wasted_bytes().cmp(&a.wasted_bytes()));
+    groups.sort_by_key(|g| std::cmp::Reverse(g.wasted_bytes()));
     let total_wasted_bytes = groups.iter().map(DuplicateGroup::wasted_bytes).sum();
 
     DuplicateReport {
@@ -207,7 +208,14 @@ impl DuplicateWorker {
         }
     }
 
-    pub fn request(&self, generation: u64, root: PathBuf, show_hidden: bool, hwnd: isize, msg: u32) {
+    pub fn request(
+        &self,
+        generation: u64,
+        root: PathBuf,
+        show_hidden: bool,
+        hwnd: isize,
+        msg: u32,
+    ) {
         self.latest_gen.store(generation, Ordering::SeqCst);
         self.cancel_flag.store(true, Ordering::SeqCst);
         let _ = self.tx.send(DupReq {

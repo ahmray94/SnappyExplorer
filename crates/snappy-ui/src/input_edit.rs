@@ -86,7 +86,11 @@ impl TextEditState {
         } else if lower.ends_with(".tar.bz2") && filename.len() > 8 {
             filename.len() - 8
         } else if let Some(dot) = filename.rfind('.') {
-            if dot > 0 { dot } else { filename.len() }
+            if dot > 0 {
+                dot
+            } else {
+                filename.len()
+            }
         } else {
             filename.len()
         };

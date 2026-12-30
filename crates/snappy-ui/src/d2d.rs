@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use snappy_core::theme::Rgba;
 use snappy_core::{FileKind, ThemePalette};
 use snappy_preview::{HighlightedLine, TokenKind};
-use windows::core::{Interface, IUnknown, PCWSTR};
+use windows::core::{IUnknown, Interface, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
     D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -24,8 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
@@ -53,7 +52,10 @@ pub fn to_d2d_rect(r: RectF) -> D2D_RECT_F {
 }
 
 fn wide_z(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 pub struct D2dContext {
@@ -243,7 +245,13 @@ impl D2dContext {
         }
     }
 
-    pub fn ensure_target(&mut self, hwnd: HWND, width_px: u32, height_px: u32, dpi: f32) -> Result<(), String> {
+    pub fn ensure_target(
+        &mut self,
+        hwnd: HWND,
+        width_px: u32,
+        height_px: u32,
+        dpi: f32,
+    ) -> Result<(), String> {
         if self.target.is_some() {
             return Ok(());
         }
@@ -296,24 +304,112 @@ impl D2dContext {
         unsafe {
             let ui_family = "Segoe UI";
             let mono_family = "Cascadia Code";
-            self.font_ui = create_format(&self.dwrite_factory, ui_family, 13.5 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
-            self.font_ui_right = create_format(&self.dwrite_factory, ui_family, 13.0 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
-            self.font_ui_center = create_format(&self.dwrite_factory, ui_family, 13.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
-            self.font_ui_bold = create_format(&self.dwrite_factory, ui_family, 13.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
-            self.font_small = create_format(&self.dwrite_factory, ui_family, 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
-            self.font_small_right = create_format(&self.dwrite_factory, ui_family, 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
-            self.font_grid_label = create_format(&self.dwrite_factory, ui_family, 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true)?;
-            self.font_title = create_format(&self.dwrite_factory, ui_family, 15.0 * s, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
-            self.font_doc_wrap = create_format(&self.dwrite_factory, ui_family, 13.0 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true)?;
-            self.font_mono_wrap = create_format(&self.dwrite_factory, mono_family, 12.0 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true)?;
-            self.font_mono_line = create_format(&self.dwrite_factory, mono_family, 12.0 * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false)?;
+            self.font_ui = create_format(
+                &self.dwrite_factory,
+                ui_family,
+                13.5 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
+            self.font_ui_right = create_format(
+                &self.dwrite_factory,
+                ui_family,
+                13.0 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
+            self.font_ui_center = create_format(
+                &self.dwrite_factory,
+                ui_family,
+                13.0 * s,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
+            self.font_ui_bold = create_format(
+                &self.dwrite_factory,
+                ui_family,
+                13.0 * s,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
+            self.font_small = create_format(
+                &self.dwrite_factory,
+                ui_family,
+                11.5 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
+            self.font_small_right = create_format(
+                &self.dwrite_factory,
+                ui_family,
+                11.5 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
+            self.font_grid_label = create_format(
+                &self.dwrite_factory,
+                ui_family,
+                11.5 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                true,
+            )?;
+            self.font_title = create_format(
+                &self.dwrite_factory,
+                ui_family,
+                15.0 * s,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
+            self.font_doc_wrap = create_format(
+                &self.dwrite_factory,
+                ui_family,
+                13.0 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                true,
+            )?;
+            self.font_mono_wrap = create_format(
+                &self.dwrite_factory,
+                mono_family,
+                12.0 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                true,
+            )?;
+            self.font_mono_line = create_format(
+                &self.dwrite_factory,
+                mono_family,
+                12.0 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
         }
         self.font_scale = s;
         Ok(())
     }
 
     pub fn draw_bitmap_rotated(&self, bmp: &ID2D1Bitmap, rect: RectF, rotation_deg: i32) {
-        let deg = ((rotation_deg % 360) + 360) % 360;
+        let deg = rotation_deg.rem_euclid(360);
         if deg == 0 {
             self.draw_bitmap(bmp, rect);
             return;
@@ -511,6 +607,37 @@ impl D2dContext {
         unsafe {
             brush.SetColor(&to_d2d_color(color));
             rt.DrawRoundedRectangle(&rr, brush, stroke_w, None);
+        }
+    }
+
+    pub fn fill_ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, color: Rgba) {
+        let (Some(rt), Some(brush)) = (&self.target, &self.brush) else {
+            return;
+        };
+        let ell = D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: rx,
+            radiusY: ry,
+        };
+        unsafe {
+            brush.SetColor(&to_d2d_color(color));
+            rt.FillEllipse(&ell, brush);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn stroke_ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, stroke_w: f32, color: Rgba) {
+        let (Some(rt), Some(brush)) = (&self.target, &self.brush) else {
+            return;
+        };
+        let ell = D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: rx,
+            radiusY: ry,
+        };
+        unsafe {
+            brush.SetColor(&to_d2d_color(color));
+            rt.DrawEllipse(&ell, brush, stroke_w, None);
         }
     }
 

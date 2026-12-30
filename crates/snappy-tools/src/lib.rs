@@ -9,7 +9,9 @@ pub mod tags;
 pub mod treemap;
 
 pub use duplicates::{find_duplicates, DuplicateGroup, DuplicateReport, DuplicateWorker};
-pub use git::{find_git_root, inspect_git_dir, read_git_branch, GitBadge, GitDirStatus, GitStatusWorker};
+pub use git::{
+    find_git_root, inspect_git_dir, read_git_branch, GitBadge, GitDirStatus, GitStatusWorker,
+};
 pub use hash::{compute_file_hashes, FileHashes, HashWorker};
 pub use media::{convert_images, is_convertible_image, ImageTargetFormat};
 pub use rename::{

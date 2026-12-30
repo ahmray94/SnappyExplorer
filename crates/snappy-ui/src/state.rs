@@ -11,9 +11,7 @@ use snappy_core::{
 };
 use snappy_fs::worker::DirLoadRequest;
 use snappy_fs::{enumerate_drives, known_places, DirWatcher, FsWorker};
-use snappy_index::{
-    FolderSizeRequest, FolderSizeWorker, IndexMode, SearchRequest, SearchWorker,
-};
+use snappy_index::{FolderSizeRequest, FolderSizeWorker, IndexMode, SearchRequest, SearchWorker};
 use snappy_preview::{
     is_thumb_image_ext, PdfPageBitmap, PreviewContent, PreviewData, PreviewEvent, PreviewJob,
     PreviewWorker, ThumbRequest, ThumbResult, ThumbWorker,
@@ -459,7 +457,13 @@ impl Tab {
         self.scroll_x = self.scroll_x.clamp(0.0, max_x);
     }
 
-    pub fn ensure_item_visible(&mut self, item: usize, mode: ViewMode, cols: usize, viewport_h: f32) {
+    pub fn ensure_item_visible(
+        &mut self,
+        item: usize,
+        mode: ViewMode,
+        cols: usize,
+        viewport_h: f32,
+    ) {
         let (top, bottom, content_h) = match mode {
             ViewMode::Details | ViewMode::Columns => {
                 let top = item as f32 * ROW_H;
@@ -810,7 +814,12 @@ impl AppState {
         });
     }
 
-    pub fn enqueue_transfer(&mut self, sources: Vec<PathBuf>, dest_dir: PathBuf, kind: TransferKind) {
+    pub fn enqueue_transfer(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dest_dir: PathBuf,
+        kind: TransferKind,
+    ) {
         if sources.is_empty() {
             return;
         }
@@ -819,7 +828,8 @@ impl AppState {
             return;
         }
         let verify = self.config.verify_transfers_blake3;
-        self.transfer_worker.enqueue(sources, dest_dir, kind, verify);
+        self.transfer_worker
+            .enqueue(sources, dest_dir, kind, verify);
         self.show_transfer_queue = true;
     }
 
@@ -884,15 +894,13 @@ impl AppState {
                     return;
                 }
             },
-            UndoOp::BatchRename { pairs } => {
-                match snappy_tools::undo_batch_rename(pairs) {
-                    Ok(_) => "Undid batch rename",
-                    Err(e) => {
-                        self.show_toast(format!("Undo batch rename failed: {e}"));
-                        return;
-                    }
+            UndoOp::BatchRename { pairs } => match snappy_tools::undo_batch_rename(pairs) {
+                Ok(_) => "Undid batch rename",
+                Err(e) => {
+                    self.show_toast(format!("Undo batch rename failed: {e}"));
+                    return;
                 }
-            }
+            },
             UndoOp::CreateFolder { path } => match std::fs::remove_dir(path) {
                 Ok(()) => "Undid new folder",
                 Err(e) => {
@@ -1100,7 +1108,10 @@ impl AppState {
         };
         let (archive_path, inner_prefix, dest_dir) =
             if let Some((arch, inner)) = snappy_archive::parse_virtual_path(&entry.path) {
-                let parent = arch.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+                let parent = arch
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf();
                 let dest = if into_subfolder {
                     let stem = arch
                         .file_stem()
@@ -1110,7 +1121,11 @@ impl AppState {
                 } else {
                     parent
                 };
-                (arch, if inner.is_empty() { None } else { Some(inner) }, dest)
+                (
+                    arch,
+                    if inner.is_empty() { None } else { Some(inner) },
+                    dest,
+                )
             } else if snappy_archive::is_supported_archive_file(&entry.path) {
                 let dest = if into_subfolder {
                     let stem = entry
@@ -1291,7 +1306,8 @@ impl AppState {
             compare_buf: String::new(),
             compare_focused: false,
         };
-        self.hash_worker.request(gen, path, hwnd_val, WM_APP_TOOL_DONE);
+        self.hash_worker
+            .request(gen, path, hwnd_val, WM_APP_TOOL_DONE);
     }
 
     pub fn open_treemap(&mut self, root: PathBuf) {
@@ -1327,11 +1343,7 @@ impl AppState {
 
     pub fn open_folder_diff(&mut self) {
         let left = self.tabs[self.active_tab].path.clone();
-        let right = if self.config.dual_pane {
-            self.secondary_tab.path.clone()
-        } else {
-            self.secondary_tab.path.clone()
-        };
+        let right = self.secondary_tab.path.clone();
         let report = compare_folders(&left, &right, self.config.show_hidden);
         self.tool_modal = ToolModal::FolderDiff {
             loading: false,
@@ -1840,20 +1852,33 @@ impl AppState {
         let mode = self.config.view_mode;
         let pl = match self.active_pane {
             PaneId::Primary => &layout.primary_pane,
-            PaneId::Secondary => layout.secondary_pane.as_ref().unwrap_or(&layout.primary_pane),
+            PaneId::Secondary => layout
+                .secondary_pane
+                .as_ref()
+                .unwrap_or(&layout.primary_pane),
         };
-        let cols = if mode == ViewMode::Grid { pl.grid_cols() } else { 1 };
+        let cols = if mode == ViewMode::Grid {
+            pl.grid_cols()
+        } else {
+            1
+        };
         let vp_h = pl.viewport.h;
 
         let tab = self.active_mut();
         let found = tab
             .filtered
             .iter()
-            .position(|&idx| tab.entries.get(idx).is_some_and(|e| e.name_lower.starts_with(&q)))
+            .position(|&idx| {
+                tab.entries
+                    .get(idx)
+                    .is_some_and(|e| e.name_lower.starts_with(&q))
+            })
             .or_else(|| {
-                tab.filtered
-                    .iter()
-                    .position(|&idx| tab.entries.get(idx).is_some_and(|e| e.name_lower.contains(&q)))
+                tab.filtered.iter().position(|&idx| {
+                    tab.entries
+                        .get(idx)
+                        .is_some_and(|e| e.name_lower.contains(&q))
+                })
             });
         if let Some(row) = found {
             tab.focused_row = Some(row);
@@ -2347,15 +2372,18 @@ impl AppState {
         let Some(existing) = &self.preview_data else {
             return;
         };
-        let PreviewContent::PdfDocument { page_dimensions, .. } = &existing.content else {
+        let PreviewContent::PdfDocument {
+            page_dimensions, ..
+        } = &existing.content
+        else {
             return;
         };
         let total_pages = page_dimensions.len();
         if total_pages <= 1 {
             return;
         }
-        let next = (self.preview_pdf_page as isize + delta)
-            .clamp(0, (total_pages - 1) as isize) as usize;
+        let next =
+            (self.preview_pdf_page as isize + delta).clamp(0, (total_pages - 1) as isize) as usize;
         let (rects, total_h) = Self::pdf_page_rects(page_dimensions, canvas_w, self.preview_zoom);
         if let Some(&(y_top, _, _)) = rects.get(next) {
             let max_scroll = (total_h - canvas_h).max(0.0);
@@ -2385,9 +2413,11 @@ impl AppState {
             self.preview_pan_y = 0.0;
         }
         // Keep approximate scroll position proportional when zooming a scrollable PDF.
-        if self.preview_data.as_ref().is_some_and(|p| {
-            matches!(p.content, PreviewContent::PdfDocument { .. })
-        }) {
+        if self
+            .preview_data
+            .as_ref()
+            .is_some_and(|p| matches!(p.content, PreviewContent::PdfDocument { .. }))
+        {
             self.preview_scroll_y = (self.preview_scroll_y * (next / old)).max(0.0);
             if (next > 1.35 && old <= 1.35) || (next <= 1.35 && old > 1.35) {
                 // Re-rasterize visible pages at sharper DPI cleanly.
@@ -2402,9 +2432,11 @@ impl AppState {
         self.preview_zoom = 1.0;
         self.preview_pan_x = 0.0;
         self.preview_pan_y = 0.0;
-        if self.preview_data.as_ref().is_some_and(|p| {
-            matches!(p.content, PreviewContent::PdfDocument { .. })
-        }) {
+        if self
+            .preview_data
+            .as_ref()
+            .is_some_and(|p| matches!(p.content, PreviewContent::PdfDocument { .. }))
+        {
             if old > 0.1 {
                 self.preview_scroll_y = (self.preview_scroll_y / old).max(0.0);
             }
@@ -2594,7 +2626,10 @@ impl AppState {
         let mut updated = false;
         while let Some(ev) = self.preview_worker.try_recv() {
             match ev {
-                PreviewEvent::FileLoaded { generation, mut data } => {
+                PreviewEvent::FileLoaded {
+                    generation,
+                    mut data,
+                } => {
                     let target_matches =
                         self.preview_target_path.as_deref() == Some(data.meta.path.as_path());
                     if generation == self.preview_gen && target_matches {
@@ -2987,5 +3022,45 @@ mod tests {
         tab.rebuild_filter();
         assert_eq!(tab.filtered.len(), 1);
         assert_eq!(tab.entries[tab.filtered[0]].name, "Report.pdf");
+    }
+
+    #[test]
+    fn resolves_drop_target_on_pinned_sidebar_folder() {
+        let mut state = AppState::new(Some(PathBuf::from(r"C:\")));
+        let pin_dir = PathBuf::from(r"C:\PinnedTarget");
+        state.config.pinned_paths = vec![pin_dir.clone()];
+        let labels = vec!["C:".to_string()];
+        let layout = UiLayout::compute(
+            1000.0,
+            640.0,
+            state.tabs.len(),
+            &labels,
+            state.places.len(),
+            state.config.pinned_paths.len(),
+            state.drives.len(),
+            true,
+            216.0,
+            false,
+            0.5,
+            false,
+            false,
+            ViewMode::Details,
+            false,
+            300.0,
+            &state.config.columns,
+            0.0,
+            0.0,
+        );
+        assert_eq!(layout.pinned_rects.len(), 1);
+        let pr = layout.pinned_rects[0];
+        let hit = state.resolve_drop_target(&layout, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5);
+        match hit {
+            Some(DropTarget::SidebarPinned { index, path, label }) => {
+                assert_eq!(index, 0);
+                assert_eq!(path, pin_dir);
+                assert_eq!(label, "PinnedTarget");
+            }
+            other => panic!("expected DropTarget::SidebarPinned, got {other:?}"),
+        }
     }
 }

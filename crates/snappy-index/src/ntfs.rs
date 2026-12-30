@@ -6,8 +6,8 @@ use snappy_core::FileEntry;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Ioctl::{FSCTL_QUERY_USN_JOURNAL, USN_JOURNAL_DATA_V0};
 use windows::Win32::System::IO::DeviceIoControl;
@@ -89,5 +89,20 @@ mod tests {
         let q = parse_query("ext:rs");
         let res = try_ntfs_fast_search(Path::new(r"C:\"), &q);
         assert!(res.is_none());
+    }
+
+    #[test]
+    fn ntfs_usn_handles_invalid_and_non_drive_paths_safely() {
+        assert!(!is_ntfs_usn_accessible(Path::new("")));
+        assert!(!is_ntfs_usn_accessible(Path::new(r"foo\bar")));
+        assert!(!is_ntfs_usn_accessible(Path::new(r"\\server\share")));
+        assert!(!is_ntfs_usn_accessible(Path::new(r"Q:\")));
+    }
+
+    #[test]
+    fn ntfs_fast_search_skips_content_queries() {
+        let q = parse_query("content:hello");
+        assert!(q.content_term.is_some());
+        assert!(try_ntfs_fast_search(Path::new(r"C:\"), &q).is_none());
     }
 }

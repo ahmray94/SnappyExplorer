@@ -22,10 +22,10 @@ pub enum FileKind {
 impl FileKind {
     pub fn from_extension(ext: &str) -> Self {
         match ext {
-            "rs" | "c" | "h" | "cpp" | "hpp" | "cc" | "cs" | "go" | "py" | "js" | "jsx"
-            | "ts" | "tsx" | "java" | "kt" | "swift" | "zig" | "lua" | "rb" | "php"
-            | "html" | "htm" | "css" | "scss" | "sql" | "sh" | "ps1" | "bat" | "cmd"
-            | "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" | "env" => Self::Code,
+            "rs" | "c" | "h" | "cpp" | "hpp" | "cc" | "cs" | "go" | "py" | "js" | "jsx" | "ts"
+            | "tsx" | "java" | "kt" | "swift" | "zig" | "lua" | "rb" | "php" | "html" | "htm"
+            | "css" | "scss" | "sql" | "sh" | "ps1" | "bat" | "cmd" | "json" | "toml" | "yaml"
+            | "yml" | "xml" | "ini" | "cfg" | "env" => Self::Code,
 
             "txt" | "md" | "markdown" | "log" | "csv" | "tsv" | "rtf" | "nfo" => Self::Text,
 
@@ -34,8 +34,8 @@ impl FileKind {
             "xlsx" | "xls" | "ods" | "xlsm" => Self::Spreadsheet,
             "pptx" | "ppt" | "odp" => Self::Presentation,
 
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "svg" | "tif"
-            | "tiff" | "avif" | "heic" | "psd" | "raw" | "dng" | "cr2" => Self::Image,
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "svg" | "tif" | "tiff"
+            | "avif" | "heic" | "psd" | "raw" | "dng" | "cr2" => Self::Image,
 
             "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "aac" | "wma" => Self::Audio,
 

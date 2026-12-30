@@ -8,7 +8,8 @@ use snappy_core::format_bytes;
 /// Reads `.docx`, `.xlsx`, `.pptx`, `.odt`, and `.zip` directly without Microsoft Office or Windows Preview Handlers.
 pub fn preview_docx(path: &Path) -> Result<(String, String), String> {
     let file = File::open(path).map_err(|e| format!("Cannot open DOCX: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid DOCX archive: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Invalid DOCX archive: {e}"))?;
 
     let mut xml = String::new();
     {
@@ -30,7 +31,8 @@ pub fn preview_docx(path: &Path) -> Result<(String, String), String> {
 
 pub fn preview_odt(path: &Path) -> Result<(String, String), String> {
     let file = File::open(path).map_err(|e| format!("Cannot open ODT: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid ODT archive: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Invalid ODT archive: {e}"))?;
 
     let mut xml = String::new();
     {
@@ -50,7 +52,8 @@ pub fn preview_odt(path: &Path) -> Result<(String, String), String> {
 
 pub fn preview_pptx(path: &Path) -> Result<(String, String), String> {
     let file = File::open(path).map_err(|e| format!("Cannot open PPTX: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid PPTX archive: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Invalid PPTX archive: {e}"))?;
 
     let mut slide_names: Vec<String> = (0..archive.len())
         .filter_map(|i| {
@@ -88,7 +91,8 @@ pub fn preview_pptx(path: &Path) -> Result<(String, String), String> {
 
 pub fn preview_xlsx(path: &Path) -> Result<(String, String), String> {
     let file = File::open(path).map_err(|e| format!("Cannot open XLSX: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid XLSX archive: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Invalid XLSX archive: {e}"))?;
 
     // Load shared strings table if present.
     let mut shared_strings = Vec::new();
@@ -100,7 +104,10 @@ pub fn preview_xlsx(path: &Path) -> Result<(String, String), String> {
 
     let mut sheet_xml = String::new();
     if let Ok(mut s1) = archive.by_name("xl/worksheets/sheet1.xml") {
-        let _ = s1.by_ref().take(2 * 1024 * 1024).read_to_string(&mut sheet_xml);
+        let _ = s1
+            .by_ref()
+            .take(2 * 1024 * 1024)
+            .read_to_string(&mut sheet_xml);
     } else {
         return Err("XLSX missing xl/worksheets/sheet1.xml".to_string());
     }
@@ -114,7 +121,8 @@ pub fn preview_xlsx(path: &Path) -> Result<(String, String), String> {
 /// for sticky-header table rendering inside the preview panel.
 pub fn preview_xlsx_table(path: &Path) -> Result<(String, crate::engine::PreviewContent), String> {
     let file = File::open(path).map_err(|e| format!("Cannot open XLSX: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid XLSX archive: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Invalid XLSX archive: {e}"))?;
 
     let mut shared_strings = Vec::new();
     if let Ok(mut ss) = archive.by_name("xl/sharedStrings.xml") {
@@ -125,7 +133,10 @@ pub fn preview_xlsx_table(path: &Path) -> Result<(String, crate::engine::Preview
 
     let mut sheet_xml = String::new();
     if let Ok(mut s1) = archive.by_name("xl/worksheets/sheet1.xml") {
-        let _ = s1.by_ref().take(2 * 1024 * 1024).read_to_string(&mut sheet_xml);
+        let _ = s1
+            .by_ref()
+            .take(2 * 1024 * 1024)
+            .read_to_string(&mut sheet_xml);
     } else {
         return Err("XLSX missing xl/worksheets/sheet1.xml".to_string());
     }
@@ -281,10 +292,9 @@ fn decode_xml_entities(input: &str) -> String {
                             .ok()
                             .and_then(char::from_u32)
                     }
-                    _ if entity.starts_with('#') => entity[1..]
-                        .parse::<u32>()
-                        .ok()
-                        .and_then(char::from_u32),
+                    _ if entity.starts_with('#') => {
+                        entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                    }
                     _ => None,
                 };
                 if let Some(c) = decoded {
@@ -372,12 +382,13 @@ fn extract_tag_text(xml: &str, text_tag: &str, para_tag: &str, max_chars: usize)
             }
         } else if tag_name == "w:tab" {
             out.push('\t');
-        } else if tag_name == "w:br" || tag_name == "a:br" {
+        } else if tag_name == "w:br"
+            || tag_name == "a:br"
+            || ((format!("<{tag_full}>") == end_para || tag_name == format!("/{para_tag}"))
+                && !out.ends_with("\n\n")
+                && !out.is_empty())
+        {
             out.push('\n');
-        } else if format!("<{tag_full}>") == end_para || tag_name == format!("/{para_tag}") {
-            if !out.ends_with("\n\n") && !out.is_empty() {
-                out.push('\n');
-            }
         }
     }
 

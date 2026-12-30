@@ -118,7 +118,11 @@ pub fn delete_files(hwnd: HWND, paths: &[PathBuf], permanent: bool) -> Result<()
         return Ok(());
     }
     let from = to_double_null_paths(paths);
-    let flags = if permanent { 0u16 } else { FOF_ALLOWUNDO.0 as u16 };
+    let flags = if permanent {
+        0u16
+    } else {
+        FOF_ALLOWUNDO.0 as u16
+    };
 
     let mut op = SHFILEOPSTRUCTW {
         hwnd,
@@ -181,7 +185,10 @@ fn validate_filename(name: &str) -> Result<&str, String> {
         return Err("Name cannot be empty.".to_string());
     }
     const INVALID: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-    if trimmed.chars().any(|c| INVALID.contains(&c) || c.is_control()) {
+    if trimmed
+        .chars()
+        .any(|c| INVALID.contains(&c) || c.is_control())
+    {
         return Err("Name contains invalid Windows filename characters.".to_string());
     }
     Ok(trimmed)
@@ -271,7 +278,8 @@ pub fn show_classic_shell_menu(
 
     let path_w = to_wide_null(path.as_os_str());
     let mut pidl_abs: *mut ITEMIDLIST = std::ptr::null_mut();
-    let parse_ok = unsafe { SHParseDisplayName(PCWSTR(path_w.as_ptr()), None, &mut pidl_abs, 0, None) };
+    let parse_ok =
+        unsafe { SHParseDisplayName(PCWSTR(path_w.as_ptr()), None, &mut pidl_abs, 0, None) };
     if parse_ok.is_err() || pidl_abs.is_null() {
         return reveal_in_explorer(path);
     }
@@ -342,5 +350,65 @@ mod tests {
         assert!(validate_filename("notes.txt").is_ok());
         assert!(validate_filename("bad:name.txt").is_err());
         assert!(validate_filename("   ").is_err());
+    }
+
+    #[test]
+    fn queries_native_icontextmenu_for_real_file_and_dir() {
+        use windows::Win32::System::Com::{
+            CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+        use windows::Win32::UI::Shell::{
+            IContextMenu, IShellFolder, SHBindToParent, SHParseDisplayName, CMF_NORMAL,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreatePopupMenu, DestroyMenu, GetMenuItemCount,
+        };
+
+        let dir = std::env::temp_dir().join(format!("snappy_ctx_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, b"hello").expect("write");
+
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            assert!(hr.is_ok() || hr.0 == 0x00000001 || hr.0 == -2147417850_i32); // S_OK, S_FALSE, RPC_E_CHANGED_MODE
+
+            for target in [&file, &dir] {
+                let path_w = to_wide_null(target.as_os_str());
+                let mut pidl_abs: *mut ITEMIDLIST = std::ptr::null_mut();
+                SHParseDisplayName(PCWSTR(path_w.as_ptr()), None, &mut pidl_abs, 0, None)
+                    .expect("SHParseDisplayName");
+                assert!(!pidl_abs.is_null());
+
+                let mut pidl_child: *mut ITEMIDLIST = std::ptr::null_mut();
+                let folder: IShellFolder =
+                    SHBindToParent(pidl_abs, Some(&mut pidl_child)).expect("SHBindToParent");
+                assert!(!pidl_child.is_null());
+
+                let child_arr = [pidl_child as *const ITEMIDLIST];
+                let ctx: IContextMenu = folder
+                    .GetUIObjectOf(HWND::default(), &child_arr, None)
+                    .expect("GetUIObjectOf IContextMenu");
+                let hmenu = CreatePopupMenu().expect("CreatePopupMenu");
+                ctx.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL)
+                    .expect("QueryContextMenu");
+                let count = GetMenuItemCount(hmenu);
+                let _ = DestroyMenu(hmenu);
+                CoTaskMemFree(Some(pidl_abs.cast()));
+                assert!(
+                    count > 0,
+                    "expected native IContextMenu items for {}",
+                    target.display()
+                );
+            }
+
+            if hr.is_ok() || hr.0 == 0x00000001 {
+                CoUninitialize();
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

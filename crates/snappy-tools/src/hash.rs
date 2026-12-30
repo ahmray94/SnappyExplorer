@@ -43,7 +43,9 @@ pub fn compute_file_hashes(path: &Path) -> Result<FileHashes, String> {
     let mut buf = vec![0u8; 64 * 1024];
     let mut size = 0u64;
     loop {
-        let n = file.read(&mut buf).map_err(|e| format!("Read error: {e}"))?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Read error: {e}"))?;
         if n == 0 {
             break;
         }

@@ -5,7 +5,9 @@ pub mod sort;
 pub mod theme;
 pub mod vfs;
 
-pub use config::{default_columns, AppConfig, ColumnConfig, FolderFormat, NetworkBookmark, ThemeMode};
+pub use config::{
+    default_columns, AppConfig, ColumnConfig, FolderFormat, NetworkBookmark, ThemeMode,
+};
 pub use format::{format_bytes, format_count, split_breadcrumbs};
 pub use model::{
     DriveInfo, FileEntry, FileKind, QuickIcon, QuickPlace, SortColumn, SortDirection, ViewMode,

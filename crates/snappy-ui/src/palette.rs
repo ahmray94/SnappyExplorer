@@ -92,7 +92,11 @@ impl PaletteEntry {
         action: PaletteAction,
     ) -> Self {
         let title = title.into();
-        let search_key = format!("{} {}", title.to_ascii_lowercase(), category.to_ascii_lowercase());
+        let search_key = format!(
+            "{} {}",
+            title.to_ascii_lowercase(),
+            category.to_ascii_lowercase()
+        );
         Self {
             title,
             category,
@@ -103,6 +107,7 @@ impl PaletteEntry {
     }
 }
 
+#[derive(Default)]
 pub struct PaletteState {
     pub open: bool,
     pub query: String,
@@ -110,19 +115,6 @@ pub struct PaletteState {
     pub filtered: Vec<usize>,
     pub selected: usize,
     pub hover: Option<usize>,
-}
-
-impl Default for PaletteState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            query: String::new(),
-            entries: Vec::new(),
-            filtered: Vec::new(),
-            selected: 0,
-            hover: None,
-        }
-    }
 }
 
 impl PaletteState {
@@ -425,7 +417,12 @@ impl PaletteState {
                 "Ctrl+Shift+T",
                 PaletteAction::ReopenClosedTab,
             ),
-            PaletteEntry::new("Close Current Tab", "Tabs", "Ctrl+W", PaletteAction::CloseTab),
+            PaletteEntry::new(
+                "Close Current Tab",
+                "Tabs",
+                "Ctrl+W",
+                PaletteAction::CloseTab,
+            ),
             PaletteEntry::new(
                 "Create New Folder",
                 "File",
@@ -433,7 +430,12 @@ impl PaletteState {
                 PaletteAction::NewFolder,
             ),
             PaletteEntry::new("Create New Text File", "File", "", PaletteAction::NewFile),
-            PaletteEntry::new("Rename Selected Item", "File", "F2", PaletteAction::RenameSelected),
+            PaletteEntry::new(
+                "Rename Selected Item",
+                "File",
+                "F2",
+                PaletteAction::RenameSelected,
+            ),
             PaletteEntry::new(
                 "Copy Full Path to Clipboard",
                 "File",

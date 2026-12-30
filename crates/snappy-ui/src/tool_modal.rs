@@ -28,7 +28,12 @@ const TREEMAP_COLORS: [[f32; 4]; 10] = [
 pub fn modal_rect(layout: &UiLayout) -> RectF {
     let mw = (layout.width - 64.0).clamp(520.0, 920.0);
     let mh = (layout.height - 88.0).clamp(360.0, 620.0);
-    RectF::new((layout.width - mw) * 0.5, (layout.height - mh) * 0.5, mw, mh)
+    RectF::new(
+        (layout.width - mw) * 0.5,
+        (layout.height - mh) * 0.5,
+        mw,
+        mh,
+    )
 }
 
 fn close_btn_rect(m: RectF) -> RectF {
@@ -68,7 +73,12 @@ fn rename_geom(m: RectF) -> RenameGeom {
     let btn_undo = RectF::new(btn_apply.x - 86.0, bar_y, 78.0, 26.0);
 
     let table_y = bar_y + 36.0;
-    let table = RectF::new(m.x + pad, table_y, m.w - pad * 2.0, (m.bottom() - table_y - 14.0).max(80.0));
+    let table = RectF::new(
+        m.x + pad,
+        table_y,
+        m.w - pad * 2.0,
+        (m.bottom() - table_y - 14.0).max(80.0),
+    );
     RenameGeom {
         find_box,
         replace_box,
@@ -98,7 +108,12 @@ fn dup_btns(m: RectF) -> (RectF, RectF, RectF) {
     let y = m.y + 54.0;
     let auto_btn = RectF::new(m.right() - 294.0, y, 134.0, 26.0);
     let del_btn = RectF::new(m.right() - 152.0, y, 136.0, 26.0);
-    let list = RectF::new(m.x + 16.0, y + 36.0, m.w - 32.0, (m.bottom() - y - 50.0).max(80.0));
+    let list = RectF::new(
+        m.x + 16.0,
+        y + 36.0,
+        m.w - 32.0,
+        (m.bottom() - y - 50.0).max(80.0),
+    );
     (auto_btn, del_btn, list)
 }
 
@@ -112,7 +127,12 @@ fn treemap_rects_geom(m: RectF) -> (RectF, RectF) {
 // Folder diff geometry
 fn diff_geom(m: RectF) -> (RectF, RectF) {
     let sync_btn = RectF::new(m.right() - 186.0, m.y + 52.0, 170.0, 26.0);
-    let list = RectF::new(m.x + 16.0, m.y + 88.0, m.w - 32.0, (m.bottom() - m.y - 102.0).max(80.0));
+    let list = RectF::new(
+        m.x + 16.0,
+        m.y + 88.0,
+        m.w - 32.0,
+        (m.bottom() - m.y - 102.0).max(80.0),
+    );
     (sync_btn, list)
 }
 
@@ -121,7 +141,12 @@ fn rules_geom(m: RectF) -> (RectF, RectF, RectF, RectF) {
     let run_btn = RectF::new(m.right() - 134.0, y, 118.0, 26.0);
     let dry_btn = RectF::new(run_btn.x - 122.0, y, 114.0, 26.0);
     let preset_btn = RectF::new(dry_btn.x - 156.0, y, 148.0, 26.0);
-    let list = RectF::new(m.x + 16.0, y + 36.0, m.w - 32.0, (m.bottom() - y - 50.0).max(80.0));
+    let list = RectF::new(
+        m.x + 16.0,
+        y + 36.0,
+        m.w - 32.0,
+        (m.bottom() - y - 50.0).max(80.0),
+    );
     (preset_btn, dry_btn, run_btn, list)
 }
 
@@ -159,7 +184,10 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         }
         ToolModal::FolderDiff { .. } => "Folder Compare & Sync".to_string(),
         ToolModal::FolderRules { .. } => {
-            format!("Automated Folder Rules  •  {} rule(s)", state.rule_store.rules.len())
+            format!(
+                "Automated Folder Rules  •  {} rule(s)",
+                state.rule_store.rules.len()
+            )
         }
         ToolModal::Settings => "Settings & Preferences  (Ctrl+,)".to_string(),
         ToolModal::Shortcuts => "Keyboard Shortcuts  (F1 / ?)".to_string(),
@@ -178,7 +206,14 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         d2d.fill_rounded(cb, 6.0, pal.row_hover_bg);
     }
     d2d.draw_text("×", cb, &d2d.font_ui_center, pal.text_primary);
-    d2d.draw_line(m.x, m.y + 44.0, m.right(), m.y + 44.0, 1.0, pal.border_subtle);
+    d2d.draw_line(
+        m.x,
+        m.y + 44.0,
+        m.right(),
+        m.y + 44.0,
+        1.0,
+        pal.border_subtle,
+    );
 
     match &state.tool_modal {
         ToolModal::None => {}
@@ -191,14 +226,71 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             ..
         } => {
             let g = rename_geom(m);
-            draw_labeled_input(d2d, state, g.find_box, "Find (text or regex)", &rule.find, *active_field == BatchRenameField::Find);
-            draw_labeled_input(d2d, state, g.replace_box, "Replace ({n}, {name}, {ext}, {parent})", &rule.replace, *active_field == BatchRenameField::Replace);
-            draw_labeled_input(d2d, state, g.prefix_box, "Prefix", &rule.prefix, *active_field == BatchRenameField::Prefix);
-            draw_labeled_input(d2d, state, g.suffix_box, "Suffix", &rule.suffix, *active_field == BatchRenameField::Suffix);
+            draw_labeled_input(
+                d2d,
+                state,
+                g.find_box,
+                "Find (text or regex)",
+                &rule.find,
+                *active_field == BatchRenameField::Find,
+            );
+            draw_labeled_input(
+                d2d,
+                state,
+                g.replace_box,
+                "Replace ({n}, {name}, {ext}, {parent})",
+                &rule.replace,
+                *active_field == BatchRenameField::Replace,
+            );
+            draw_labeled_input(
+                d2d,
+                state,
+                g.prefix_box,
+                "Prefix",
+                &rule.prefix,
+                *active_field == BatchRenameField::Prefix,
+            );
+            draw_labeled_input(
+                d2d,
+                state,
+                g.suffix_box,
+                "Suffix",
+                &rule.suffix,
+                *active_field == BatchRenameField::Suffix,
+            );
 
-            draw_tool_pill(d2d, state, g.btn_regex, if rule.use_regex { "Regex: ON" } else { "Regex: OFF" }, rule.use_regex, true);
-            draw_tool_pill(d2d, state, g.btn_counter, if rule.counter_start.is_some() { "Counter: ON" } else { "Counter: OFF" }, rule.counter_start.is_some(), true);
-            draw_tool_pill(d2d, state, g.btn_case, &format!("Case: {}", rule.case_mode.label()), rule.case_mode != snappy_tools::CaseMode::Keep, true);
+            draw_tool_pill(
+                d2d,
+                state,
+                g.btn_regex,
+                if rule.use_regex {
+                    "Regex: ON"
+                } else {
+                    "Regex: OFF"
+                },
+                rule.use_regex,
+                true,
+            );
+            draw_tool_pill(
+                d2d,
+                state,
+                g.btn_counter,
+                if rule.counter_start.is_some() {
+                    "Counter: ON"
+                } else {
+                    "Counter: OFF"
+                },
+                rule.counter_start.is_some(),
+                true,
+            );
+            draw_tool_pill(
+                d2d,
+                state,
+                g.btn_case,
+                &format!("Case: {}", rule.case_mode.label()),
+                rule.case_mode != snappy_tools::CaseMode::Keep,
+                true,
+            );
 
             let has_conflict = previews.iter().any(|i| i.conflict.is_some());
             let changed_count = previews.iter().filter(|i| i.changed).count();
@@ -225,14 +317,31 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                 let first = (*scroll_y / row_h).floor().max(0.0) as usize;
                 let vis = (g.table.h / row_h).ceil() as usize + 2;
                 let last = (first + vis).min(previews.len());
-                for idx in first..last {
-                    let it = &previews[idx];
+                for (idx, it) in previews.iter().enumerate().take(last).skip(first) {
                     let ry = g.table.y + 4.0 + idx as f32 * row_h - *scroll_y;
                     if idx % 2 == 1 {
-                        d2d.fill_rect(RectF::new(g.table.x + 1.0, ry, g.table.w - 2.0, row_h), [pal.toolbar_bg[0], pal.toolbar_bg[1], pal.toolbar_bg[2], 0.35]);
+                        d2d.fill_rect(
+                            RectF::new(g.table.x + 1.0, ry, g.table.w - 2.0, row_h),
+                            [
+                                pal.toolbar_bg[0],
+                                pal.toolbar_bg[1],
+                                pal.toolbar_bg[2],
+                                0.35,
+                            ],
+                        );
                     }
-                    d2d.draw_text(&it.old_name, RectF::new(g.table.x + 10.0, ry, half, row_h), &d2d.font_small, pal.text_secondary);
-                    d2d.draw_text("→", RectF::new(g.table.x + 10.0 + half, ry, 18.0, row_h), &d2d.font_small, pal.text_muted);
+                    d2d.draw_text(
+                        &it.old_name,
+                        RectF::new(g.table.x + 10.0, ry, half, row_h),
+                        &d2d.font_small,
+                        pal.text_secondary,
+                    );
+                    d2d.draw_text(
+                        "→",
+                        RectF::new(g.table.x + 10.0 + half, ry, 18.0, row_h),
+                        &d2d.font_small,
+                        pal.text_muted,
+                    );
                     let right_text = if let Some(c) = &it.conflict {
                         format!("{}  [{}]", it.new_name, c)
                     } else {
@@ -245,7 +354,12 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                     } else {
                         pal.text_muted
                     };
-                    d2d.draw_text(&right_text, RectF::new(g.table.x + 28.0 + half, ry, half, row_h), &d2d.font_small, right_color);
+                    d2d.draw_text(
+                        &right_text,
+                        RectF::new(g.table.x + 28.0 + half, ry, half, row_h),
+                        &d2d.font_small,
+                        right_color,
+                    );
                 }
                 unsafe {
                     rt.PopAxisAlignedClip();
@@ -260,12 +374,22 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             ..
         } => {
             if *loading {
-                d2d.draw_text("Computing CRC32, MD5, SHA-256, and BLAKE3…", RectF::new(m.x + 20.0, m.y + 72.0, m.w - 40.0, 28.0), &d2d.font_ui, pal.text_secondary);
+                d2d.draw_text(
+                    "Computing CRC32, MD5, SHA-256, and BLAKE3…",
+                    RectF::new(m.x + 20.0, m.y + 72.0, m.w - 40.0, 28.0),
+                    &d2d.font_ui,
+                    pal.text_secondary,
+                );
                 return;
             }
             match result {
                 Some(Err(err)) => {
-                    d2d.draw_text(err, RectF::new(m.x + 20.0, m.y + 72.0, m.w - 40.0, 40.0), &d2d.font_doc_wrap, pal.danger);
+                    d2d.draw_text(
+                        err,
+                        RectF::new(m.x + 20.0, m.y + 72.0, m.w - 40.0, 40.0),
+                        &d2d.font_doc_wrap,
+                        pal.danger,
+                    );
                 }
                 Some(Ok(h)) => {
                     let rows = [
@@ -276,16 +400,33 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                     ];
                     for (i, (label, val)) in rows.iter().enumerate() {
                         let y = m.y + 72.0 + i as f32 * 52.0;
-                        d2d.draw_text(label, RectF::new(m.x + 16.0, y, 120.0, 16.0), &d2d.font_small, pal.text_muted);
+                        d2d.draw_text(
+                            label,
+                            RectF::new(m.x + 16.0, y, 120.0, 16.0),
+                            &d2d.font_small,
+                            pal.text_muted,
+                        );
                         let box_r = RectF::new(m.x + 16.0, y + 18.0, m.w - 102.0, 24.0);
                         d2d.fill_rounded(box_r, 5.0, pal.input_bg);
                         d2d.stroke_rounded(box_r, 5.0, 1.0, pal.border_subtle);
-                        d2d.draw_text(val, box_r.inset(8.0, 0.0), &d2d.font_mono_line, pal.text_primary);
+                        d2d.draw_text(
+                            val,
+                            box_r.inset(8.0, 0.0),
+                            &d2d.font_mono_line,
+                            pal.text_primary,
+                        );
                         draw_tool_pill(d2d, state, hash_row_copy_rect(m, i), "Copy", false, true);
                     }
 
                     let cmp_rect = hash_compare_rect(m);
-                    draw_labeled_input(d2d, state, cmp_rect, "Compare / Verify Hash (paste or type)", compare_buf, *compare_focused);
+                    draw_labeled_input(
+                        d2d,
+                        state,
+                        cmp_rect,
+                        "Compare / Verify Hash (paste or type)",
+                        compare_buf,
+                        *compare_focused,
+                    );
 
                     let clean = compare_buf.trim().to_ascii_lowercase();
                     if !clean.is_empty() {
@@ -301,13 +442,30 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                         let (msg, color) = if let Some((algo, _)) = matched {
                             (format!("✓ EXACT MATCH ({algo})"), [0.30, 0.84, 0.50, 1.0])
                         } else {
-                            ("✗ Does not match any computed digest".to_string(), pal.danger)
+                            (
+                                "✗ Does not match any computed digest".to_string(),
+                                pal.danger,
+                            )
                         };
-                        d2d.draw_text(&msg, RectF::new(m.x + 16.0, cmp_rect.bottom() + 10.0, m.w - 32.0, 22.0), &d2d.font_ui_bold, color);
+                        d2d.draw_text(
+                            &msg,
+                            RectF::new(m.x + 16.0, cmp_rect.bottom() + 10.0, m.w - 32.0, 22.0),
+                            &d2d.font_ui_bold,
+                            color,
+                        );
                     }
 
-                    let meta = format!("{}  •  Computed in {:.1} ms (single streaming pass)", format_bytes(h.size), h.elapsed_ms);
-                    d2d.draw_text(&meta, RectF::new(m.x + 16.0, m.bottom() - 34.0, m.w - 32.0, 20.0), &d2d.font_small, pal.text_muted);
+                    let meta = format!(
+                        "{}  •  Computed in {:.1} ms (single streaming pass)",
+                        format_bytes(h.size),
+                        h.elapsed_ms
+                    );
+                    d2d.draw_text(
+                        &meta,
+                        RectF::new(m.x + 16.0, m.bottom() - 34.0, m.w - 32.0, 20.0),
+                        &d2d.font_small,
+                        pal.text_muted,
+                    );
                 }
                 None => {}
             }
@@ -321,7 +479,12 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
         } => {
             let (auto_btn, del_btn, list) = dup_btns(m);
             if *loading {
-                d2d.draw_text("Scanning (3-stage Size → 4KB BLAKE3 → Full BLAKE3)…", RectF::new(m.x + 18.0, m.y + 60.0, m.w - 36.0, 28.0), &d2d.font_ui, pal.text_secondary);
+                d2d.draw_text(
+                    "Scanning (3-stage Size → 4KB BLAKE3 → Full BLAKE3)…",
+                    RectF::new(m.x + 18.0, m.y + 60.0, m.w - 36.0, 28.0),
+                    &d2d.font_ui,
+                    pal.text_secondary,
+                );
                 return;
             }
             let Some(rep) = report else { return };
@@ -332,16 +495,40 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                 format_count(rep.scanned_files),
                 rep.elapsed_ms
             );
-            d2d.draw_text(&summary, RectF::new(m.x + 16.0, m.y + 54.0, (m.w - 320.0).max(120.0), 26.0), &d2d.font_small, pal.text_secondary);
+            d2d.draw_text(
+                &summary,
+                RectF::new(m.x + 16.0, m.y + 54.0, (m.w - 320.0).max(120.0), 26.0),
+                &d2d.font_small,
+                pal.text_secondary,
+            );
 
-            draw_tool_pill(d2d, state, auto_btn, "Auto-Mark Dupes", false, !rep.groups.is_empty());
-            draw_tool_pill(d2d, state, del_btn, &format!("Recycle ({})", marked.len()), !marked.is_empty(), !marked.is_empty());
+            draw_tool_pill(
+                d2d,
+                state,
+                auto_btn,
+                "Auto-Mark Dupes",
+                false,
+                !rep.groups.is_empty(),
+            );
+            draw_tool_pill(
+                d2d,
+                state,
+                del_btn,
+                &format!("Recycle ({})", marked.len()),
+                !marked.is_empty(),
+                !marked.is_empty(),
+            );
 
             d2d.fill_rounded(list, 6.0, pal.surface_bg);
             d2d.stroke_rounded(list, 6.0, 1.0, pal.border_subtle);
 
             if rep.groups.is_empty() {
-                d2d.draw_text("No exact duplicate files found!", list.inset(16.0, 16.0), &d2d.font_ui, pal.accent);
+                d2d.draw_text(
+                    "No exact duplicate files found!",
+                    list.inset(16.0, 16.0),
+                    &d2d.font_ui,
+                    pal.accent,
+                );
                 return;
             }
 
@@ -354,9 +541,23 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                 let row_h = 24.0f32;
                 for (gi, g) in rep.groups.iter().enumerate() {
                     if y + row_h >= list.y && y <= list.bottom() {
-                        let hdr = format!("Group {}  •  {} each  •  {} copies  •  BLAKE3: {}…", gi + 1, format_bytes(g.size), g.files.len(), &g.hash[..12]);
-                        d2d.fill_rect(RectF::new(list.x + 2.0, y, list.w - 4.0, row_h), pal.toolbar_bg);
-                        d2d.draw_text(&hdr, RectF::new(list.x + 10.0, y, list.w - 20.0, row_h), &d2d.font_small, pal.accent);
+                        let hdr = format!(
+                            "Group {}  •  {} each  •  {} copies  •  BLAKE3: {}…",
+                            gi + 1,
+                            format_bytes(g.size),
+                            g.files.len(),
+                            &g.hash[..12]
+                        );
+                        d2d.fill_rect(
+                            RectF::new(list.x + 2.0, y, list.w - 4.0, row_h),
+                            pal.toolbar_bg,
+                        );
+                        d2d.draw_text(
+                            &hdr,
+                            RectF::new(list.x + 10.0, y, list.w - 20.0, row_h),
+                            &d2d.font_small,
+                            pal.accent,
+                        );
                     }
                     y += row_h;
                     for p in &g.files {
@@ -366,8 +567,21 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                             if is_marked {
                                 d2d.fill_rounded(r, 4.0, [0.95, 0.34, 0.38, 0.20]);
                             }
-                            let label = format!("{}  {}", if is_marked { "[×]" } else { "[  ]" }, p.display());
-                            d2d.draw_text(&label, r.inset(6.0, 0.0), &d2d.font_small, if is_marked { pal.danger } else { pal.text_primary });
+                            let label = format!(
+                                "{}  {}",
+                                if is_marked { "[×]" } else { "[  ]" },
+                                p.display()
+                            );
+                            d2d.draw_text(
+                                &label,
+                                r.inset(6.0, 0.0),
+                                &d2d.font_small,
+                                if is_marked {
+                                    pal.danger
+                                } else {
+                                    pal.text_primary
+                                },
+                            );
                         }
                         y += row_h;
                     }
@@ -387,18 +601,34 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             let (up_btn, canvas) = treemap_rects_geom(m);
             draw_tool_pill(d2d, state, up_btn, "↑ Up", false, true);
             if *loading {
-                d2d.draw_text("Scanning disk usage for treemap…", canvas.inset(16.0, 16.0), &d2d.font_ui, pal.text_secondary);
+                d2d.draw_text(
+                    "Scanning disk usage for treemap…",
+                    canvas.inset(16.0, 16.0),
+                    &d2d.font_ui,
+                    pal.text_secondary,
+                );
                 return;
             }
             let Some(td) = data else { return };
-            let rects: Vec<TreemapRect> = squarify(&td.items, canvas.x, canvas.y, canvas.w, canvas.h);
+            let rects: Vec<TreemapRect> =
+                squarify(&td.items, canvas.x, canvas.y, canvas.w, canvas.h);
             if rects.is_empty() {
-                d2d.draw_text("No non-empty files or folders found here.", canvas.inset(16.0, 16.0), &d2d.font_ui, pal.text_muted);
+                d2d.draw_text(
+                    "No non-empty files or folders found here.",
+                    canvas.inset(16.0, 16.0),
+                    &d2d.font_ui,
+                    pal.text_muted,
+                );
                 return;
             }
             for tr in &rects {
                 let it = &td.items[tr.item_idx];
-                let box_r = RectF::new(tr.x + 1.5, tr.y + 1.5, (tr.w - 3.0).max(1.0), (tr.h - 3.0).max(1.0));
+                let box_r = RectF::new(
+                    tr.x + 1.5,
+                    tr.y + 1.5,
+                    (tr.w - 3.0).max(1.0),
+                    (tr.h - 3.0).max(1.0),
+                );
                 let mut col = TREEMAP_COLORS[it.color_idx % TREEMAP_COLORS.len()];
                 let is_hov = *hovered == Some(tr.item_idx);
                 if is_hov {
@@ -412,9 +642,19 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                 }
                 if box_r.w > 64.0 && box_r.h > 28.0 {
                     let lbl = format!("{}{}", if it.is_dir { "📁 " } else { "" }, it.name);
-                    d2d.draw_text(&lbl, RectF::new(box_r.x + 6.0, box_r.y + 4.0, box_r.w - 12.0, 18.0), &d2d.font_small, [0.97, 0.98, 1.0, 1.0]);
+                    d2d.draw_text(
+                        &lbl,
+                        RectF::new(box_r.x + 6.0, box_r.y + 4.0, box_r.w - 12.0, 18.0),
+                        &d2d.font_small,
+                        [0.97, 0.98, 1.0, 1.0],
+                    );
                     if box_r.h > 42.0 {
-                        d2d.draw_text(&format_bytes(it.size), RectF::new(box_r.x + 6.0, box_r.y + 22.0, box_r.w - 12.0, 16.0), &d2d.font_small, [0.85, 0.90, 0.96, 0.9]);
+                        d2d.draw_text(
+                            &format_bytes(it.size),
+                            RectF::new(box_r.x + 6.0, box_r.y + 22.0, box_r.w - 12.0, 16.0),
+                            &d2d.font_small,
+                            [0.85, 0.90, 0.96, 0.9],
+                        );
                     }
                 }
             }
@@ -431,7 +671,11 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                         it.name,
                         format_bytes(it.size),
                         pct,
-                        if it.is_dir { "  —  click to drill down" } else { "" }
+                        if it.is_dir {
+                            "  —  click to drill down"
+                        } else {
+                            ""
+                        }
                     )
                 } else {
                     String::new()
@@ -439,7 +683,12 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             } else {
                 format!("Total: {}  •  {} top items  •  Scanned in {:.0} ms  •  Click any folder to drill down", format_bytes(td.total_bytes), td.items.len(), td.elapsed_ms)
             };
-            d2d.draw_text(&info_text, RectF::new(m.x + 16.0, m.bottom() - 30.0, m.w - 32.0, 22.0), &d2d.font_small, pal.text_primary);
+            d2d.draw_text(
+                &info_text,
+                RectF::new(m.x + 16.0, m.bottom() - 30.0, m.w - 32.0, 22.0),
+                &d2d.font_small,
+                pal.text_primary,
+            );
         }
         ToolModal::FolderDiff {
             left,
@@ -452,21 +701,43 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             let Some(rep) = report else { return };
             let summary = format!(
                 "L: {}  ↔  R: {}   |   +{} only L   -{} only R   ≠{} diff   ={} same",
-                left.file_name().map(|s| s.to_string_lossy()).unwrap_or_default(),
-                right.file_name().map(|s| s.to_string_lossy()).unwrap_or_default(),
+                left.file_name()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default(),
+                right
+                    .file_name()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default(),
                 rep.only_left,
                 rep.only_right,
                 rep.modified,
                 rep.identical
             );
-            d2d.draw_text(&summary, RectF::new(m.x + 16.0, m.y + 52.0, (m.w - 220.0).max(120.0), 26.0), &d2d.font_small, pal.text_secondary);
-            draw_tool_pill(d2d, state, sync_btn, "Sync Left → Right", rep.only_left + rep.modified > 0, true);
+            d2d.draw_text(
+                &summary,
+                RectF::new(m.x + 16.0, m.y + 52.0, (m.w - 220.0).max(120.0), 26.0),
+                &d2d.font_small,
+                pal.text_secondary,
+            );
+            draw_tool_pill(
+                d2d,
+                state,
+                sync_btn,
+                "Sync Left → Right",
+                rep.only_left + rep.modified > 0,
+                true,
+            );
 
             d2d.fill_rounded(list, 6.0, pal.surface_bg);
             d2d.stroke_rounded(list, 6.0, 1.0, pal.border_subtle);
 
             if rep.items.is_empty() {
-                d2d.draw_text("Folders are identical!", list.inset(16.0, 16.0), &d2d.font_ui, [0.30, 0.84, 0.50, 1.0]);
+                d2d.draw_text(
+                    "Folders are identical!",
+                    list.inset(16.0, 16.0),
+                    &d2d.font_ui,
+                    [0.30, 0.84, 0.50, 1.0],
+                );
                 return;
             }
             if let Some(rt) = &d2d.target {
@@ -478,8 +749,7 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                 let first = (*scroll_y / row_h).floor().max(0.0) as usize;
                 let vis = (list.h / row_h).ceil() as usize + 2;
                 let last = (first + vis).min(rep.items.len());
-                for idx in first..last {
-                    let it = &rep.items[idx];
+                for (idx, it) in rep.items.iter().enumerate().take(last).skip(first) {
                     let ry = list.y + 4.0 + idx as f32 * row_h - *scroll_y;
                     let (tag, col) = match it.status {
                         DiffStatus::OnlyLeft => ("+ LEFT ", [0.30, 0.84, 0.50, 1.0]),
@@ -489,10 +759,29 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                         DiffStatus::SizeDiffers => ("≠ SIZE ", [0.98, 0.68, 0.28, 1.0]),
                         DiffStatus::Identical => ("= SAME ", pal.text_muted),
                     };
-                    d2d.draw_text(tag, RectF::new(list.x + 10.0, ry, 72.0, row_h), &d2d.font_small, col);
-                    d2d.draw_text(&it.rel_path, RectF::new(list.x + 86.0, ry, (list.w - 220.0).max(80.0), row_h), &d2d.font_small, pal.text_primary);
-                    let sizes = format!("{} / {}", format_bytes(it.left_size), format_bytes(it.right_size));
-                    d2d.draw_text(&sizes, RectF::new(list.right() - 134.0, ry, 124.0, row_h), &d2d.font_small_right, pal.text_muted);
+                    d2d.draw_text(
+                        tag,
+                        RectF::new(list.x + 10.0, ry, 72.0, row_h),
+                        &d2d.font_small,
+                        col,
+                    );
+                    d2d.draw_text(
+                        &it.rel_path,
+                        RectF::new(list.x + 86.0, ry, (list.w - 220.0).max(80.0), row_h),
+                        &d2d.font_small,
+                        pal.text_primary,
+                    );
+                    let sizes = format!(
+                        "{} / {}",
+                        format_bytes(it.left_size),
+                        format_bytes(it.right_size)
+                    );
+                    d2d.draw_text(
+                        &sizes,
+                        RectF::new(list.right() - 134.0, ry, 124.0, row_h),
+                        &d2d.font_small_right,
+                        pal.text_muted,
+                    );
                 }
                 unsafe {
                     rt.PopAxisAlignedClip();
@@ -504,7 +793,10 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
             let rule_count = state.rule_store.rules.len();
             let summary = if let Some(rep) = report {
                 if rep.dry_run {
-                    format!("{rule_count} rule(s)  •  {} file(s) would match", rep.matches.len())
+                    format!(
+                        "{rule_count} rule(s)  •  {} file(s) would match",
+                        rep.matches.len()
+                    )
                 } else {
                     format!(
                         "{rule_count} rule(s)  •  Organized {} file(s)  ({} err)",
@@ -522,8 +814,22 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                 pal.text_secondary,
             );
             draw_tool_pill(d2d, state, preset_btn, "+ Downloads Presets", false, true);
-            draw_tool_pill(d2d, state, dry_btn, "Preview (Dry Run)", false, rule_count > 0);
-            draw_tool_pill(d2d, state, run_btn, "Run Rules Now", rule_count > 0, rule_count > 0);
+            draw_tool_pill(
+                d2d,
+                state,
+                dry_btn,
+                "Preview (Dry Run)",
+                false,
+                rule_count > 0,
+            );
+            draw_tool_pill(
+                d2d,
+                state,
+                run_btn,
+                "Run Rules Now",
+                rule_count > 0,
+                rule_count > 0,
+            );
 
             d2d.fill_rounded(list, 6.0, pal.surface_bg);
             d2d.stroke_rounded(list, 6.0, 1.0, pal.border_subtle);
@@ -575,7 +881,11 @@ pub fn draw_tool_modal(d2d: &D2dContext, state: &AppState, layout: &UiLayout) {
                     if !rep.matches.is_empty() {
                         y += 10.0;
                         d2d.draw_text(
-                            if rep.dry_run { "Preview Matches:" } else { "Processed:" },
+                            if rep.dry_run {
+                                "Preview Matches:"
+                            } else {
+                                "Processed:"
+                            },
                             RectF::new(list.x + 12.0, y, list.w - 24.0, 22.0),
                             &d2d.font_small,
                             pal.accent,
@@ -622,15 +932,28 @@ fn draw_labeled_input(
     focused: bool,
 ) {
     let pal = state.palette;
-    d2d.draw_text(label, RectF::new(rect.x, rect.y - 16.0, rect.w, 15.0), &d2d.font_small, pal.text_muted);
+    d2d.draw_text(
+        label,
+        RectF::new(rect.x, rect.y - 16.0, rect.w, 15.0),
+        &d2d.font_small,
+        pal.text_muted,
+    );
     d2d.fill_rounded(rect, 6.0, pal.input_bg);
     d2d.stroke_rounded(
         rect,
         6.0,
         if focused { 1.4 } else { 1.0 },
-        if focused { pal.accent } else { pal.border_subtle },
+        if focused {
+            pal.accent
+        } else {
+            pal.border_subtle
+        },
     );
-    let txt = if focused { format!("{value}|") } else { value.to_string() };
+    let txt = if focused {
+        format!("{value}|")
+    } else {
+        value.to_string()
+    };
     d2d.draw_text(&txt, rect.inset(8.0, 0.0), &d2d.font_ui, pal.text_primary);
 }
 
@@ -659,7 +982,11 @@ fn draw_tool_pill(
         rect,
         6.0,
         1.0,
-        if active || hov { pal.accent } else { pal.border_subtle },
+        if active || hov {
+            pal.accent
+        } else {
+            pal.border_subtle
+        },
     );
     d2d.draw_text(
         label,
@@ -745,7 +1072,11 @@ pub fn handle_modal_click(
                 rule.use_regex = !rule.use_regex;
                 state.refresh_batch_rename_preview();
             } else if g.btn_counter.contains(x, y) {
-                rule.counter_start = if rule.counter_start.is_some() { None } else { Some(1) };
+                rule.counter_start = if rule.counter_start.is_some() {
+                    None
+                } else {
+                    Some(1)
+                };
                 state.refresh_batch_rename_preview();
             } else if g.btn_case.contains(x, y) {
                 rule.case_mode = rule.case_mode.next();
@@ -812,7 +1143,9 @@ pub fn handle_modal_click(
                         }
                     }
                     let count = marked.len();
-                    state.show_toast(format!("Marked {count} duplicate(s) (keeping 1st copy of each)"));
+                    state.show_toast(format!(
+                        "Marked {count} duplicate(s) (keeping 1st copy of each)"
+                    ));
                     return;
                 }
                 if del_btn.contains(x, y) && !marked.is_empty() {
@@ -919,11 +1252,8 @@ pub fn handle_modal_click(
                     true,
                 ));
             } else if run_btn.contains(x, y) {
-                let rep = snappy_tools::evaluate_rules(
-                    &state.rule_store,
-                    &mut state.tag_store,
-                    false,
-                );
+                let rep =
+                    snappy_tools::evaluate_rules(&state.rule_store, &mut state.tag_store, false);
                 let count = rep.executed;
                 *report = Some(rep);
                 state.toast = Some((

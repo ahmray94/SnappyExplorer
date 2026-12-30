@@ -10,8 +10,9 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -132,16 +133,21 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
-pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+pub fn fetch_latest_release() -> Result<UpdateInfo, String> {
     let body = winhttp_get_https(
         RELEASES_API_HOST,
         RELEASES_API_PATH,
         "Accept: application/vnd.github+json\r\n",
         2 * 1024 * 1024,
     )?;
-    let text = String::from_utf8(body).map_err(|_| "Invalid UTF-8 response from GitHub".to_string())?;
-    let info = parse_release_json(&text)
-        .ok_or_else(|| "Could not parse latest GitHub release metadata.".to_string())?;
+    let text =
+        String::from_utf8(body).map_err(|_| "Invalid UTF-8 response from GitHub".to_string())?;
+    parse_release_json(&text)
+        .ok_or_else(|| "Could not parse latest GitHub release metadata.".to_string())
+}
+
+pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+    let info = fetch_latest_release()?;
     if is_newer_version(APP_VERSION, &info.latest_version) {
         Ok(Some(info))
     } else {
@@ -149,24 +155,15 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     }
 }
 
-/// Downloads the latest `.msi` installer via native WinHTTP (or opens browser in Portable Mode),
-/// validates its MSI OLE2 header, and launches `msiexec /i <msi> /qb`.
-/// Returns `Ok(true)` if MSI installer was launched (caller should exit so upgrade proceeds),
-/// or `Ok(false)` if browser was opened instead.
-pub fn download_and_install(info: &UpdateInfo) -> Result<bool, String> {
-    if is_portable_mode() || info.msi_url.is_none() {
-        let url_path = PathBuf::from(&info.release_url);
-        open_item(&url_path)?;
-        return Ok(false);
-    }
-
-    let Some(msi_url) = info.msi_url.as_ref() else {
-        let url_path = PathBuf::from(&info.release_url);
-        open_item(&url_path)?;
-        return Ok(false);
-    };
-    let (host, path) = split_https_url(msi_url)
-        .ok_or_else(|| format!("Unsupported download URL: {msi_url}"))?;
+/// Downloads the release `.msi` installer via native WinHTTP, validates its MSI OLE2 header,
+/// writes it to the temp folder, and returns the saved `.msi` path.
+pub fn download_and_verify_msi(info: &UpdateInfo) -> Result<PathBuf, String> {
+    let msi_url = info
+        .msi_url
+        .as_ref()
+        .ok_or_else(|| "Release does not include an .msi installer asset.".to_string())?;
+    let (host, path) =
+        split_https_url(msi_url).ok_or_else(|| format!("Unsupported download URL: {msi_url}"))?;
 
     let bytes = winhttp_get_https(&host, &path, "", 128 * 1024 * 1024)?;
 
@@ -188,6 +185,21 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<bool, String> {
         f.write_all(&bytes)
             .map_err(|e| format!("Failed writing installer: {e}"))?;
     }
+    Ok(msi_path)
+}
+
+/// Downloads the latest `.msi` installer via native WinHTTP (or opens browser in Portable Mode),
+/// validates its MSI OLE2 header, and launches `msiexec /i <msi> /qb`.
+/// Returns `Ok(true)` if MSI installer was launched (caller should exit so upgrade proceeds),
+/// or `Ok(false)` if browser was opened instead.
+pub fn download_and_install(info: &UpdateInfo) -> Result<bool, String> {
+    if is_portable_mode() || info.msi_url.is_none() {
+        let url_path = PathBuf::from(&info.release_url);
+        open_item(&url_path)?;
+        return Ok(false);
+    }
+
+    let msi_path = download_and_verify_msi(info)?;
 
     // Launch native Windows Installer UI with clean basic progress bar (/qb).
     Command::new("msiexec.exe")
@@ -293,7 +305,7 @@ fn winhttp_get_https(
             &mut status_len,
             std::ptr::null_mut(),
         );
-        if status < 200 || status >= 300 {
+        if !(200..300).contains(&status) {
             let _ = WinHttpCloseHandle(req);
             let _ = WinHttpCloseHandle(conn);
             let _ = WinHttpCloseHandle(session);
@@ -339,8 +351,9 @@ fn winhttp_get_https(
 pub fn parse_release_json(json: &str) -> Option<UpdateInfo> {
     let tag = extract_json_string(json, "\"tag_name\"")?;
     let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
-    let release_url = extract_json_string(json, "\"html_url\"")
-        .unwrap_or_else(|| format!("https://github.com/ahmray94/SnappyExplorer/releases/tag/{tag}"));
+    let release_url = extract_json_string(json, "\"html_url\"").unwrap_or_else(|| {
+        format!("https://github.com/ahmray94/SnappyExplorer/releases/tag/{tag}")
+    });
 
     // Find the x64 .msi download URL among assets
     let mut msi_url = None;
@@ -426,6 +439,40 @@ mod tests {
         assert_eq!(
             info.msi_url.as_deref(),
             Some("https://github.com/ahmray94/SnappyExplorer/releases/download/v0.3.0/SnappyExplorer-0.3.0-x64.msi")
+        );
+    }
+
+    #[test]
+    #[ignore = "hits live GitHub Releases API and downloads MSI"]
+    fn live_github_updater_fetches_and_downloads_valid_msi() {
+        let info = fetch_latest_release().expect("fetch latest GitHub release");
+        assert!(
+            parse_semver(&info.latest_version).is_some(),
+            "invalid semver: {}",
+            info.latest_version
+        );
+        assert!(
+            info.release_url.contains("/releases/tag/"),
+            "unexpected release_url: {}",
+            info.release_url
+        );
+        assert!(
+            info.msi_url.is_some(),
+            "expected an .msi asset on latest release {}",
+            info.tag
+        );
+        let msi_path = download_and_verify_msi(&info).expect("download and verify MSI");
+        let meta = std::fs::metadata(&msi_path).expect("stat downloaded MSI");
+        let _ = std::fs::remove_file(&msi_path);
+        assert!(
+            meta.len() > 1_000_000,
+            "expected MSI > 1 MB, got {} bytes",
+            meta.len()
+        );
+        eprintln!(
+            "Live updater verified: tag={} msi_bytes={}",
+            info.tag,
+            meta.len()
         );
     }
 }

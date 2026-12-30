@@ -64,8 +64,8 @@ where
     let mut pending_long_name: Option<String> = None;
 
     loop {
-        let got = read_exact_or_eof(reader, &mut header)
-            .map_err(|e| format!("TAR read error: {e}"))?;
+        let got =
+            read_exact_or_eof(reader, &mut header).map_err(|e| format!("TAR read error: {e}"))?;
         if !got || header.iter().all(|&b| b == 0) {
             break;
         }
@@ -124,7 +124,6 @@ where
         let mut limited = reader.take(size);
         let keep_going = on_entry(info, &mut limited)?;
         let leftover = limited.limit();
-        drop(limited);
 
         if !keep_going {
             break;
@@ -139,11 +138,7 @@ where
 
 /// Minimal TAR writer helper for unit tests.
 #[cfg(test)]
-pub fn write_tar_file_entry<W: io::Write>(
-    w: &mut W,
-    path: &str,
-    data: &[u8],
-) -> io::Result<()> {
+pub fn write_tar_file_entry<W: io::Write>(w: &mut W, path: &str, data: &[u8]) -> io::Result<()> {
     let mut header = [0u8; 512];
     let pbytes = path.as_bytes();
     let len = pbytes.len().min(100);

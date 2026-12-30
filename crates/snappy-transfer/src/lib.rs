@@ -66,24 +66,13 @@ pub struct TransferJobSnapshot {
     pub moved_pairs: Vec<(PathBuf, PathBuf)>,
 }
 
+#[derive(Default)]
 struct JobControl {
     paused: bool,
     cancelled: bool,
     speed_limit_mbps: Option<f64>,
     conflict_response: Option<(ConflictResolution, bool)>,
     apply_all_conflict: Option<ConflictResolution>,
-}
-
-impl Default for JobControl {
-    fn default() -> Self {
-        Self {
-            paused: false,
-            cancelled: false,
-            speed_limit_mbps: None,
-            conflict_response: None,
-            apply_all_conflict: None,
-        }
-    }
 }
 
 struct SharedState {
@@ -313,10 +302,7 @@ impl TransferWorker {
 
     pub fn snapshots(&self) -> Vec<TransferJobSnapshot> {
         let (lock, _) = &*self.shared;
-        lock.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .jobs
-            .clone()
+        lock.lock().unwrap_or_else(|e| e.into_inner()).jobs.clone()
     }
 
     pub fn active_conflict(&self) -> Option<ConflictPrompt> {
@@ -365,7 +351,11 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
     let (sources, dest_dir, kind, verify_blake3) = {
         let (lock, _) = &**shared;
         let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let cancelled = st.controls.get(&job_id).map(|c| c.cancelled).unwrap_or(true);
+        let cancelled = st
+            .controls
+            .get(&job_id)
+            .map(|c| c.cancelled)
+            .unwrap_or(true);
         let Some(job) = st.jobs.iter_mut().find(|j| j.id == job_id) else {
             return;
         };
@@ -396,10 +386,21 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
         if src.is_dir() {
             // Guard against copying/moving a folder into itself.
             if target_root.starts_with(src) && target_root != *src {
-                mark_error(shared, notify, job_id, "Cannot copy a folder into itself.".to_string());
+                mark_error(
+                    shared,
+                    notify,
+                    job_id,
+                    "Cannot copy a folder into itself.".to_string(),
+                );
                 return;
             }
-            collect_dir_tasks(src, &target_root, &mut file_tasks, &mut empty_dirs, &mut total_bytes);
+            collect_dir_tasks(
+                src,
+                &target_root,
+                &mut file_tasks,
+                &mut empty_dirs,
+                &mut total_bytes,
+            );
         } else if let Ok(meta) = fs::metadata(src) {
             total_bytes = total_bytes.saturating_add(meta.len());
             file_tasks.push((src.clone(), target_root, meta.len()));
@@ -417,7 +418,12 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
     notify();
 
     if let Err(e) = fs::create_dir_all(&dest_dir) {
-        mark_error(shared, notify, job_id, format!("Cannot create destination: {e}"));
+        mark_error(
+            shared,
+            notify,
+            job_id,
+            format!("Cannot create destination: {e}"),
+        );
         return;
     }
     for d in &empty_dirs {
@@ -434,7 +440,16 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
 
     for (src, initial_dest, size) in file_tasks {
         if !wait_if_paused_or_cancelled(shared, job_id) {
-            finish_job(shared, notify, job_id, TransferStatus::Cancelled, None, all_verified, failed_items, moved_pairs);
+            finish_job(
+                shared,
+                notify,
+                job_id,
+                TransferStatus::Cancelled,
+                None,
+                all_verified,
+                failed_items,
+                moved_pairs,
+            );
             return;
         }
 
@@ -458,20 +473,45 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
 
             match resolution {
                 None => {
-                    finish_job(shared, notify, job_id, TransferStatus::Cancelled, None, all_verified, failed_items, moved_pairs);
+                    finish_job(
+                        shared,
+                        notify,
+                        job_id,
+                        TransferStatus::Cancelled,
+                        None,
+                        all_verified,
+                        failed_items,
+                        moved_pairs,
+                    );
                     return;
                 }
                 Some(ConflictResolution::Skip) => {
                     bytes_done = bytes_done.saturating_add(size);
                     files_done += 1;
-                    update_progress(shared, notify, &mut last_notify, job_id, bytes_done, files_done, started);
+                    update_progress(
+                        shared,
+                        notify,
+                        &mut last_notify,
+                        job_id,
+                        bytes_done,
+                        files_done,
+                        started,
+                    );
                     continue;
                 }
                 Some(ConflictResolution::OverwriteIfNewer) => {
                     if !is_source_newer(&src, &dest) {
                         bytes_done = bytes_done.saturating_add(size);
                         files_done += 1;
-                        update_progress(shared, notify, &mut last_notify, job_id, bytes_done, files_done, started);
+                        update_progress(
+                            shared,
+                            notify,
+                            &mut last_notify,
+                            job_id,
+                            bytes_done,
+                            files_done,
+                            started,
+                        );
                         continue;
                     }
                 }
@@ -487,11 +527,23 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
         }
 
         // Fast same-volume rename for Move when verification is not requested.
-        if kind == TransferKind::Move && !verify_blake3 && !dest.exists() && fs::rename(&src, &dest).is_ok() {
+        if kind == TransferKind::Move
+            && !verify_blake3
+            && !dest.exists()
+            && fs::rename(&src, &dest).is_ok()
+        {
             bytes_done = bytes_done.saturating_add(size);
             files_done += 1;
             moved_pairs.push((src.clone(), dest.clone()));
-            update_progress(shared, notify, &mut last_notify, job_id, bytes_done, files_done, started);
+            update_progress(
+                shared,
+                notify,
+                &mut last_notify,
+                job_id,
+                bytes_done,
+                files_done,
+                started,
+            );
             continue;
         }
 
@@ -516,18 +568,39 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
                 } else if kind == TransferKind::Move {
                     if let Err(e) = fs::remove_file(&src) {
                         failed_items.push(src.clone());
-                        update_error_note(shared, job_id, format!("Moved copy succeeded, failed removing source: {e}"));
+                        update_error_note(
+                            shared,
+                            job_id,
+                            format!("Moved copy succeeded, failed removing source: {e}"),
+                        );
                     } else {
                         moved_pairs.push((src.clone(), dest.clone()));
                     }
                 }
                 files_done += 1;
-                update_progress(shared, notify, &mut last_notify, job_id, bytes_done, files_done, started);
+                update_progress(
+                    shared,
+                    notify,
+                    &mut last_notify,
+                    job_id,
+                    bytes_done,
+                    files_done,
+                    started,
+                );
             }
             Ok(None) => {
                 // Cancelled mid-file: remove partial destination file.
                 let _ = fs::remove_file(&dest);
-                finish_job(shared, notify, job_id, TransferStatus::Cancelled, None, all_verified, failed_items, moved_pairs);
+                finish_job(
+                    shared,
+                    notify,
+                    job_id,
+                    TransferStatus::Cancelled,
+                    None,
+                    all_verified,
+                    failed_items,
+                    moved_pairs,
+                );
                 return;
             }
             Err(e) => {
@@ -582,7 +655,8 @@ fn copy_file_chunked(
     verify_blake3: bool,
 ) -> Result<Option<bool>, String> {
     let mut reader = File::open(src).map_err(|e| format!("Cannot open {}: {e}", src.display()))?;
-    let mut writer = File::create(dest).map_err(|e| format!("Cannot create {}: {e}", dest.display()))?;
+    let mut writer =
+        File::create(dest).map_err(|e| format!("Cannot create {}: {e}", dest.display()))?;
     let mut hasher = if verify_blake3 {
         Some(blake3::Hasher::new())
     } else {
@@ -628,7 +702,15 @@ fn copy_file_chunked(
         }
 
         if last_notify.elapsed() >= NOTIFY_INTERVAL {
-            update_progress(shared, notify, last_notify, job_id, *bytes_done, files_done, started);
+            update_progress(
+                shared,
+                notify,
+                last_notify,
+                job_id,
+                *bytes_done,
+                files_done,
+                started,
+            );
         }
     }
 
@@ -647,7 +729,8 @@ fn copy_file_chunked(
 }
 
 fn hash_file_blake3(path: &Path) -> Result<blake3::Hash, String> {
-    let mut file = File::open(path).map_err(|e| format!("Verify open failed {}: {e}", path.display()))?;
+    let mut file =
+        File::open(path).map_err(|e| format!("Verify open failed {}: {e}", path.display()))?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; CHUNK_SIZE];
     loop {
@@ -744,9 +827,7 @@ fn request_conflict_resolution(
 
     let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        let Some(ctrl) = st.controls.get_mut(&job_id) else {
-            return None;
-        };
+        let ctrl = st.controls.get_mut(&job_id)?;
         if ctrl.cancelled {
             return None;
         }
@@ -891,7 +972,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("snappy_transfer_test_{tag}_{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("snappy_transfer_test_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).expect("mkdir");
         d
@@ -927,7 +1009,10 @@ mod tests {
         let snap1 = wait_done(&worker, id1);
         assert_eq!(snap1.status, TransferStatus::Completed);
         assert_eq!(snap1.verified_ok, Some(true));
-        assert_eq!(fs::read(dst_dir.join("hello.bin")).expect("read copy"), payload);
+        assert_eq!(
+            fs::read(dst_dir.join("hello.bin")).expect("read copy"),
+            payload
+        );
 
         let dst2 = base.join("dst2");
         let id2 = worker.enqueue(vec![f1.clone()], dst2.clone(), TransferKind::Move, false);
@@ -965,7 +1050,10 @@ mod tests {
         let snap = wait_done(&worker, id);
         assert_eq!(snap.status, TransferStatus::Completed);
         assert_eq!(fs::read_to_string(&dfile).expect("orig"), "old");
-        assert_eq!(fs::read_to_string(dst.join("note (1).txt")).expect("renamed"), "new");
+        assert_eq!(
+            fs::read_to_string(dst.join("note (1).txt")).expect("renamed"),
+            "new"
+        );
 
         let id2 = worker.enqueue(vec![sfile.clone()], dst.clone(), TransferKind::Copy, false);
         for _ in 0..100 {
@@ -993,7 +1081,12 @@ mod tests {
 
         let dst = base.join("dst");
         let worker = TransferWorker::spawn(|| {});
-        let id = worker.enqueue(vec![src_tree.clone()], dst.clone(), TransferKind::Copy, true);
+        let id = worker.enqueue(
+            vec![src_tree.clone()],
+            dst.clone(),
+            TransferKind::Copy,
+            true,
+        );
         let snap = wait_done(&worker, id);
         assert_eq!(snap.status, TransferStatus::Completed);
         assert_eq!(snap.verified_ok, Some(true));
@@ -1005,7 +1098,12 @@ mod tests {
         );
 
         // Cancel a queued/paused job cleanly
-        let id_cancel = worker.enqueue(vec![src_tree.clone()], base.join("dst_c"), TransferKind::Copy, false);
+        let id_cancel = worker.enqueue(
+            vec![src_tree.clone()],
+            base.join("dst_c"),
+            TransferKind::Copy,
+            false,
+        );
         worker.pause(id_cancel);
         worker.cancel(id_cancel);
         let snap_c = wait_done(&worker, id_cancel);
@@ -1020,7 +1118,12 @@ mod tests {
         thread::sleep(Duration::from_millis(60));
         fs::write(ov_src.join("f.txt"), b"newer").expect("write newer");
 
-        let id_ov = worker.enqueue(vec![ov_src.join("f.txt")], ov_dst.clone(), TransferKind::Copy, false);
+        let id_ov = worker.enqueue(
+            vec![ov_src.join("f.txt")],
+            ov_dst.clone(),
+            TransferKind::Copy,
+            false,
+        );
         for _ in 0..100 {
             if worker.active_conflict().is_some() {
                 break;
@@ -1030,7 +1133,10 @@ mod tests {
         worker.resolve_conflict(id_ov, ConflictResolution::OverwriteIfNewer, false);
         let snap_ov = wait_done(&worker, id_ov);
         assert_eq!(snap_ov.status, TransferStatus::Completed);
-        assert_eq!(fs::read_to_string(ov_dst.join("f.txt")).expect("read ov"), "newer");
+        assert_eq!(
+            fs::read_to_string(ov_dst.join("f.txt")).expect("read ov"),
+            "newer"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

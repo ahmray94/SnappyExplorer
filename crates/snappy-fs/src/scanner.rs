@@ -6,10 +6,10 @@ use snappy_core::{FileEntry, FileKind, VfsProvider};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE, SYSTEMTIME};
 use windows::Win32::Storage::FileSystem::{
-    FileTimeToLocalFileTime, FindClose, FindFirstFileExW, FindNextFileW, FindExInfoBasic,
-    FindExSearchNameMatch, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
-    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
-    FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
+    FileTimeToLocalFileTime, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW,
+    FindNextFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FIND_FIRST_EX_LARGE_FETCH,
+    WIN32_FIND_DATAW,
 };
 use windows::Win32::System::Time::FileTimeToSystemTime;
 

@@ -17,10 +17,12 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_5,
-    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_5, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
+use windows::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, GetWindowPlacement, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassW,
@@ -52,7 +54,10 @@ struct WindowController {
 }
 
 fn wide_z(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 fn key_down(vk: u16) -> bool {
@@ -132,6 +137,7 @@ pub fn run_main_window(initial_path: Option<PathBuf>) -> Result<(), String> {
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        #[allow(clippy::manual_dangling_ptr)]
         let app_icon = LoadIconW(hinstance, PCWSTR(1 as *const u16)).unwrap_or_default();
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
@@ -240,7 +246,8 @@ unsafe extern "system" fn wnd_proc(
                 layout.primary_pane.viewport.w,
             );
             if let Some(sec) = &layout.secondary_pane {
-                let s_ch = sec.content_height(mode, ctrl.state.pane(PaneId::Secondary).filtered.len());
+                let s_ch =
+                    sec.content_height(mode, ctrl.state.pane(PaneId::Secondary).filtered.len());
                 ctrl.state
                     .pane_mut(PaneId::Secondary)
                     .clamp_scroll_for(s_ch, sec.viewport.h);
@@ -263,9 +270,11 @@ unsafe extern "system" fn wnd_proc(
                         | DragMode::PreviewSplit
                         | DragMode::ColumnResize { .. }
                 ) || ctrl.state.hover_col_divider.is_some()
-                    || (layout.sidebar_splitter.w > 0.0 && layout.sidebar_splitter.contains(mx, my))
+                    || (layout.sidebar_splitter.w > 0.0
+                        && layout.sidebar_splitter.contains(mx, my))
                     || (layout.dual_splitter.w > 0.0 && layout.dual_splitter.contains(mx, my))
-                    || (layout.preview_splitter.w > 0.0 && layout.preview_splitter.contains(mx, my));
+                    || (layout.preview_splitter.w > 0.0
+                        && layout.preview_splitter.contains(mx, my));
                 let cursor_id = if want_size_we { IDC_SIZEWE } else { IDC_ARROW };
                 if let Ok(cur) = LoadCursorW(None, cursor_id) {
                     SetCursor(cur);
@@ -305,7 +314,11 @@ unsafe extern "system" fn wnd_proc(
             if rc.right > rc.left && rc.bottom > rc.top {
                 let w_px = (rc.right - rc.left) as u32;
                 let h_px = (rc.bottom - rc.top) as u32;
-                if ctrl.d2d.ensure_target(hwnd, w_px, h_px, ctrl.state.dpi).is_ok() {
+                if ctrl
+                    .d2d
+                    .ensure_target(hwnd, w_px, h_px, ctrl.state.dpi)
+                    .is_ok()
+                {
                     let layout = ctrl.state.compute_layout();
                     render::paint(&mut ctrl.d2d, &mut ctrl.state, &layout);
                 }
@@ -487,9 +500,14 @@ unsafe extern "system" fn wnd_proc(
                                 .iter()
                                 .filter_map(|p| snappy_archive::parse_virtual_path(p))
                                 .collect();
-                            if !archive_items.is_empty() && snappy_archive::parse_virtual_path(&dest_dir).is_none() {
+                            if !archive_items.is_empty()
+                                && snappy_archive::parse_virtual_path(&dest_dir).is_none()
+                            {
                                 let hwnd_raw = hwnd.0 as isize;
-                                ctrl.state.show_toast(format!("Extracting {} item(s) → {dest_label}", archive_items.len()));
+                                ctrl.state.show_toast(format!(
+                                    "Extracting {} item(s) → {dest_label}",
+                                    archive_items.len()
+                                ));
                                 ctrl.state.archive_worker.submit(snappy_archive::ArchiveJob::ExtractMany {
                                     items: archive_items,
                                     dest_dir,
@@ -532,7 +550,9 @@ unsafe extern "system" fn wnd_proc(
                             }
                         }
                     }
-                    DragMode::MarqueeSelect { .. } => {}
+                    DragMode::MarqueeSelect { .. } => {
+                        ctrl.state.request_preview_for_focused();
+                    }
                     DragMode::SidebarSplit
                     | DragMode::DualSplit
                     | DragMode::PreviewSplit
@@ -592,7 +612,13 @@ unsafe extern "system" fn wnd_proc(
                 } else {
                     let (pid, pl) = pane_at_point(&layout, x, y);
                     let tab = ctrl.state.pane(pid);
-                    if let Some(row) = pl.item_hit_test(ctrl.state.config.view_mode, x, y, tab.scroll_y, tab.filtered.len()) {
+                    if let Some(row) = pl.item_hit_test(
+                        ctrl.state.config.view_mode,
+                        x,
+                        y,
+                        tab.scroll_y,
+                        tab.filtered.len(),
+                    ) {
                         if let Some(&idx) = tab.filtered.get(row) {
                             if let Some(e) = tab.entries.get(idx) {
                                 if e.is_dir {
@@ -600,7 +626,9 @@ unsafe extern "system" fn wnd_proc(
                                     ctrl.state.new_tab(Some(p));
                                     invalidate(hwnd);
                                 } else if snappy_archive::is_supported_archive_file(&e.path) {
-                                    ctrl.state.new_tab(Some(snappy_archive::make_virtual_path(&e.path, "")));
+                                    ctrl.state.new_tab(Some(snappy_archive::make_virtual_path(
+                                        &e.path, "",
+                                    )));
                                     invalidate(hwnd);
                                 }
                             }
@@ -638,7 +666,10 @@ unsafe extern "system" fn wnd_proc(
                     ctrl.state.preview_pan_x += delta * 64.0;
                 } else {
                     let is_pdf = ctrl.state.preview_data.as_ref().is_some_and(|p| {
-                        matches!(p.content, snappy_preview::PreviewContent::PdfDocument { .. })
+                        matches!(
+                            p.content,
+                            snappy_preview::PreviewContent::PdfDocument { .. }
+                        )
                     });
                     if is_pdf {
                         let canvas_h = (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0);
@@ -713,8 +744,8 @@ unsafe extern "system" fn wnd_proc(
                 ctrl.state.config.window_y = Some(rc.top);
                 ctrl.state.config.window_width = (rc.right - rc.left).max(640);
                 ctrl.state.config.window_height = (rc.bottom - rc.top).max(400);
-                ctrl.state.config.window_maximized =
-                    wp.showCmd == windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED.0 as u32;
+                ctrl.state.config.window_maximized = wp.showCmd
+                    == windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED.0 as u32;
             }
             ctrl.state.save_session();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -765,7 +796,9 @@ fn handle_external_drop(ctrl: &mut WindowController, hwnd: HWND, hdrop: HDROP) {
 
     let valid: Vec<PathBuf> = paths
         .into_iter()
-        .filter(|p| p != &dest_dir && p.parent() != Some(dest_dir.as_path()) && !dest_dir.starts_with(p))
+        .filter(|p| {
+            p != &dest_dir && p.parent() != Some(dest_dir.as_path()) && !dest_dir.starts_with(p)
+        })
         .collect();
     if valid.is_empty() {
         return;
@@ -792,7 +825,7 @@ fn invalidate(hwnd: HWND) {
     }
 }
 
-fn pane_at_point<'a>(layout: &'a crate::layout::UiLayout, x: f32, y: f32) -> (PaneId, &'a PaneLayout) {
+fn pane_at_point(layout: &crate::layout::UiLayout, x: f32, y: f32) -> (PaneId, &PaneLayout) {
     if let Some(sec) = &layout.secondary_pane {
         if sec.area.contains(x, y) {
             return (PaneId::Secondary, sec);
@@ -801,7 +834,7 @@ fn pane_at_point<'a>(layout: &'a crate::layout::UiLayout, x: f32, y: f32) -> (Pa
     (PaneId::Primary, &layout.primary_pane)
 }
 
-fn pane_layout_for<'a>(layout: &'a crate::layout::UiLayout, id: PaneId) -> &'a PaneLayout {
+fn pane_layout_for(layout: &crate::layout::UiLayout, id: PaneId) -> &PaneLayout {
     match id {
         PaneId::Secondary => layout
             .secondary_pane
@@ -852,7 +885,11 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
             return;
         }
         DragMode::PreviewSplit => {
-            let min_list = if ctrl.state.config.dual_pane { 260.0 } else { 150.0 };
+            let min_list = if ctrl.state.config.dual_pane {
+                260.0
+            } else {
+                150.0
+            };
             let max_prev = (ctrl.state.width - layout.sidebar.w - min_list).max(220.0);
             ctrl.state.config.preview_width = (ctrl.state.width - x).clamp(220.0, max_prev);
             return;
@@ -867,7 +904,10 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
         DragMode::PreviewPan { last_x, last_y } => {
             ctrl.state.preview_pan_x += x - last_x;
             let is_pdf = ctrl.state.preview_data.as_ref().is_some_and(|p| {
-                matches!(p.content, snappy_preview::PreviewContent::PdfDocument { .. })
+                matches!(
+                    p.content,
+                    snappy_preview::PreviewContent::PdfDocument { .. }
+                )
             });
             if is_pdf {
                 let canvas_h = (layout.preview_body.h - layout.pdf_pager_bar.h).max(40.0);
@@ -877,7 +917,10 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
             } else {
                 ctrl.state.preview_pan_y += y - last_y;
             }
-            ctrl.state.drag_mode = DragMode::PreviewPan { last_x: x, last_y: y };
+            ctrl.state.drag_mode = DragMode::PreviewPan {
+                last_x: x,
+                last_y: y,
+            };
             return;
         }
         DragMode::Scrollbar(pane_id) => {
@@ -964,9 +1007,7 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
             return;
         }
         DragMode::FileDrag {
-            source_pane,
-            paths,
-            ..
+            source_pane, paths, ..
         } => {
             ctrl.state.drop_target = ctrl.state.resolve_drop_target(&layout, x, y);
             ctrl.state.drag_mode = DragMode::FileDrag {
@@ -1050,18 +1091,9 @@ fn handle_mouse_move(ctrl: &mut WindowController, x: f32, y: f32) {
         .iter()
         .find(|t| t.rect.contains(x, y))
         .map(|t| t.index);
-    ctrl.state.hover_place = layout
-        .place_rects
-        .iter()
-        .position(|r| r.contains(x, y));
-    ctrl.state.hover_pinned = layout
-        .pinned_rects
-        .iter()
-        .position(|r| r.contains(x, y));
-    ctrl.state.hover_drive = layout
-        .drive_rects
-        .iter()
-        .position(|r| r.contains(x, y));
+    ctrl.state.hover_place = layout.place_rects.iter().position(|r| r.contains(x, y));
+    ctrl.state.hover_pinned = layout.pinned_rects.iter().position(|r| r.contains(x, y));
+    ctrl.state.hover_drive = layout.drive_rects.iter().position(|r| r.contains(x, y));
 
     ctrl.state.hover_col_divider = None;
     ctrl.state.hover_col_header = None;
@@ -1120,7 +1152,13 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
 
     if ctrl.state.cmd_palette.open {
         let pl = &layout.palette;
-        let visible_count = ctrl.state.cmd_palette.filtered.len().min(pl.max_visible).max(1);
+        let visible_count = ctrl
+            .state
+            .cmd_palette
+            .filtered
+            .len()
+            .min(pl.max_visible)
+            .max(1);
         let modal = crate::layout::RectF::new(
             pl.modal.x,
             pl.modal.y,
@@ -1162,7 +1200,10 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
 
     if matches!(
         ctrl.state.input_mode,
-        InputMode::Rename(_) | InputMode::NewFolder | InputMode::NewFile | InputMode::RecursiveSearch
+        InputMode::Rename(_)
+            | InputMode::NewFolder
+            | InputMode::NewFile
+            | InputMode::RecursiveSearch
     ) {
         ctrl.state.input_mode = InputMode::None;
         ctrl.state.input_buf.clear();
@@ -1274,7 +1315,10 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
                 && !layout.pdf_pager_bar.contains(x, y)
                 && ctrl.state.preview_zoom > 1.01
             {
-                ctrl.state.drag_mode = DragMode::PreviewPan { last_x: x, last_y: y };
+                ctrl.state.drag_mode = DragMode::PreviewPan {
+                    last_x: x,
+                    last_y: y,
+                };
                 unsafe { SetCapture(hwnd) };
                 return;
             }
@@ -1471,7 +1515,12 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
             let (col1, col2, col3) = pl.miller_columns();
             if col1.contains(x, y) {
                 let row = ((y - col1.y) / ROW_H).floor() as usize;
-                if let Some(target) = ctrl.state.miller_parent_entries.get(row).map(|e| (e.path.clone(), e.is_dir)) {
+                if let Some(target) = ctrl
+                    .state
+                    .miller_parent_entries
+                    .get(row)
+                    .map(|e| (e.path.clone(), e.is_dir))
+                {
                     if target.1 {
                         ctrl.state.navigate_to(target.0, true);
                     }
@@ -1480,11 +1529,17 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
             }
             if col3.contains(x, y) {
                 let row = ((y - col3.y) / ROW_H).floor() as usize;
-                if let Some(target) = ctrl.state.miller_child_entries.get(row).map(|e| (e.path.clone(), e.is_dir)) {
+                if let Some(target) = ctrl
+                    .state
+                    .miller_child_entries
+                    .get(row)
+                    .map(|e| (e.path.clone(), e.is_dir))
+                {
                     if target.1 {
                         ctrl.state.navigate_to(target.0, true);
                     } else if snappy_archive::is_supported_archive_file(&target.0) {
-                        ctrl.state.navigate_to(snappy_archive::make_virtual_path(&target.0, ""), true);
+                        ctrl.state
+                            .navigate_to(snappy_archive::make_virtual_path(&target.0, ""), true);
                     }
                 }
                 return;
@@ -1508,7 +1563,11 @@ fn handle_left_down(ctrl: &mut WindowController, hwnd: HWND, x: f32, y: f32) {
 
                 if shift_down {
                     let anchor = tab.anchor_row.unwrap_or(r);
-                    let (lo, hi) = if anchor <= r { (anchor, r) } else { (r, anchor) };
+                    let (lo, hi) = if anchor <= r {
+                        (anchor, r)
+                    } else {
+                        (r, anchor)
+                    };
                     if !ctrl_down {
                         tab.selected.clear();
                     }
@@ -1696,7 +1755,8 @@ fn open_focused_entry(ctrl: &mut WindowController) {
     if is_dir {
         ctrl.state.navigate_to(path, true);
     } else if snappy_archive::parse_virtual_path(&path).is_some() {
-        ctrl.state.show_toast("Right-click → Extract Here to open files inside archives.");
+        ctrl.state
+            .show_toast("Right-click → Extract Here to open files inside archives.");
     } else if snappy_archive::is_supported_archive_file(&path) {
         let vpath = snappy_archive::make_virtual_path(&path, "");
         ctrl.state.navigate_to(vpath, true);
@@ -1707,7 +1767,8 @@ fn open_focused_entry(ctrl: &mut WindowController) {
 
 fn transfer_to_other_pane(ctrl: &mut WindowController, _hwnd: HWND, is_move: bool) {
     if !ctrl.state.config.dual_pane {
-        ctrl.state.show_toast("Enable Dual-Pane (F3) to transfer between panes.");
+        ctrl.state
+            .show_toast("Enable Dual-Pane (F3) to transfer between panes.");
         return;
     }
     let sources: Vec<PathBuf> = ctrl
@@ -1745,18 +1806,20 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
         PaletteAction::ToggleVerifyTransfers => {
             ctrl.state.config.verify_transfers_blake3 = !ctrl.state.config.verify_transfers_blake3;
             ctrl.state.config.save();
-            ctrl.state.show_toast(if ctrl.state.config.verify_transfers_blake3 {
-                "BLAKE3 transfer verification enabled"
-            } else {
-                "BLAKE3 transfer verification disabled"
-            });
+            ctrl.state
+                .show_toast(if ctrl.state.config.verify_transfers_blake3 {
+                    "BLAKE3 transfer verification enabled"
+                } else {
+                    "BLAKE3 transfer verification disabled"
+                });
         }
         PaletteAction::ToggleDevMode => {
             ctrl.state.config.dev_mode = !ctrl.state.config.dev_mode;
             ctrl.state.config.save();
             if ctrl.state.config.dev_mode {
                 ctrl.state.request_git_status_if_enabled();
-                ctrl.state.show_toast("Developer Mode enabled (Git badges & WSL/POSIX paths)");
+                ctrl.state
+                    .show_toast("Developer Mode enabled (Git badges & WSL/POSIX paths)");
             } else {
                 ctrl.state.git_status = snappy_tools::GitDirStatus::default();
                 ctrl.state.show_toast("Developer Mode disabled");
@@ -1767,12 +1830,16 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
         PaletteAction::ToggleDefaultFileManager => {
             if snappy_shell::is_default_file_manager() {
                 match snappy_shell::restore_windows_explorer_default() {
-                    Ok(()) => ctrl.state.show_toast("Restored Windows Explorer as default"),
+                    Ok(()) => ctrl
+                        .state
+                        .show_toast("Restored Windows Explorer as default"),
                     Err(e) => ctrl.state.show_toast(e),
                 }
             } else if let Ok(exe) = std::env::current_exe() {
                 match snappy_shell::set_as_default_file_manager(&exe) {
-                    Ok(()) => ctrl.state.show_toast("SnappyExplorer set as default file manager (HKCU)"),
+                    Ok(()) => ctrl
+                        .state
+                        .show_toast("SnappyExplorer set as default file manager (HKCU)"),
                     Err(e) => ctrl.state.show_toast(e),
                 }
             }
@@ -1782,13 +1849,27 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
         PaletteAction::ExtractHere => ctrl.state.extract_selected_archive(false),
         PaletteAction::ExtractToFolder => ctrl.state.extract_selected_archive(true),
         PaletteAction::CompressToZip => ctrl.state.compress_selected_to_zip(),
-        PaletteAction::CopyWslPath => execute_context_action(ctrl, hwnd, ContextAction::CopyWslPath),
-        PaletteAction::CopyPosixPath => execute_context_action(ctrl, hwnd, ContextAction::CopyPosixPath),
-        PaletteAction::CopyRelativePath => execute_context_action(ctrl, hwnd, ContextAction::CopyRelativePath),
-        PaletteAction::ConvertImagePng => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Png, None),
-        PaletteAction::ConvertImageWebp => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::WebP, None),
-        PaletteAction::ConvertImageJpeg => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Jpeg, None),
-        PaletteAction::ResizeImage1920 => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Png, Some(1920)),
+        PaletteAction::CopyWslPath => {
+            execute_context_action(ctrl, hwnd, ContextAction::CopyWslPath)
+        }
+        PaletteAction::CopyPosixPath => {
+            execute_context_action(ctrl, hwnd, ContextAction::CopyPosixPath)
+        }
+        PaletteAction::CopyRelativePath => {
+            execute_context_action(ctrl, hwnd, ContextAction::CopyRelativePath)
+        }
+        PaletteAction::ConvertImagePng => ctrl
+            .state
+            .run_media_action(snappy_tools::ImageTargetFormat::Png, None),
+        PaletteAction::ConvertImageWebp => ctrl
+            .state
+            .run_media_action(snappy_tools::ImageTargetFormat::WebP, None),
+        PaletteAction::ConvertImageJpeg => ctrl
+            .state
+            .run_media_action(snappy_tools::ImageTargetFormat::Jpeg, None),
+        PaletteAction::ResizeImage1920 => ctrl
+            .state
+            .run_media_action(snappy_tools::ImageTargetFormat::Png, Some(1920)),
         PaletteAction::OpenFolderRules => ctrl.state.open_folder_rules_modal(),
         PaletteAction::RunFolderRulesNow => {
             let rep = snappy_tools::evaluate_rules(
@@ -1796,17 +1877,24 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
                 &mut ctrl.state.tag_store,
                 false,
             );
-            ctrl.state.show_toast(format!("Folder Rules organized {} file(s)", rep.executed));
+            ctrl.state
+                .show_toast(format!("Folder Rules organized {} file(s)", rep.executed));
             ctrl.state.trigger_load_visible();
         }
-        PaletteAction::RevealInExplorer => execute_context_action(ctrl, hwnd, ContextAction::RevealInExplorer),
+        PaletteAction::RevealInExplorer => {
+            execute_context_action(ctrl, hwnd, ContextAction::RevealInExplorer)
+        }
         PaletteAction::OpenSettings => ctrl.state.tool_modal = ToolModal::Settings,
         PaletteAction::OpenShortcuts => ctrl.state.tool_modal = ToolModal::Shortcuts,
         PaletteAction::TogglePinFolder => {
             let p = ctrl.state.active().path.clone();
             if snappy_archive::parse_virtual_path(&p).is_none() {
                 let pinned = ctrl.state.config.toggle_pinned_path(&p);
-                ctrl.state.show_toast(if pinned { "Pinned folder to sidebar" } else { "Unpinned folder from sidebar" });
+                ctrl.state.show_toast(if pinned {
+                    "Pinned folder to sidebar"
+                } else {
+                    "Unpinned folder from sidebar"
+                });
             }
         }
         PaletteAction::DuplicateTab => {
@@ -1824,7 +1912,12 @@ fn execute_palette_action(ctrl: &mut WindowController, hwnd: HWND, action: Palet
             }
         }
         PaletteAction::CopyPreviewText => {
-            if let Some(txt) = ctrl.state.preview_data.as_ref().and_then(|p| p.content.plain_text_for_copy()) {
+            if let Some(txt) = ctrl
+                .state
+                .preview_data
+                .as_ref()
+                .and_then(|p| p.content.plain_text_for_copy())
+            {
                 match snappy_shell::copy_text_to_clipboard(hwnd, &txt) {
                     Ok(()) => ctrl.state.show_toast("Copied preview text to clipboard"),
                     Err(e) => ctrl.state.show_toast(e),
@@ -1932,10 +2025,18 @@ fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: Conte
         ContextAction::ExtractHere => ctrl.state.extract_selected_archive(false),
         ContextAction::ExtractToFolder => ctrl.state.extract_selected_archive(true),
         ContextAction::CompressToZip => ctrl.state.compress_selected_to_zip(),
-        ContextAction::ConvertImagePng => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Png, None),
-        ContextAction::ConvertImageWebp => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::WebP, None),
-        ContextAction::ConvertImageJpeg => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Jpeg, None),
-        ContextAction::ResizeImage1920 => ctrl.state.run_media_action(snappy_tools::ImageTargetFormat::Png, Some(1920)),
+        ContextAction::ConvertImagePng => ctrl
+            .state
+            .run_media_action(snappy_tools::ImageTargetFormat::Png, None),
+        ContextAction::ConvertImageWebp => ctrl
+            .state
+            .run_media_action(snappy_tools::ImageTargetFormat::WebP, None),
+        ContextAction::ConvertImageJpeg => ctrl
+            .state
+            .run_media_action(snappy_tools::ImageTargetFormat::Jpeg, None),
+        ContextAction::ResizeImage1920 => ctrl
+            .state
+            .run_media_action(snappy_tools::ImageTargetFormat::Png, Some(1920)),
         ContextAction::CopyWslPath => {
             let p = ctrl
                 .state
@@ -2021,7 +2122,11 @@ fn execute_context_action(ctrl: &mut WindowController, hwnd: HWND, action: Conte
                 .unwrap_or_else(|| ctrl.state.active().path.clone());
             if snappy_archive::parse_virtual_path(&p).is_none() {
                 let pinned = ctrl.state.config.toggle_pinned_path(&p);
-                ctrl.state.show_toast(if pinned { "Pinned to sidebar" } else { "Removed from pinned" });
+                ctrl.state.show_toast(if pinned {
+                    "Pinned to sidebar"
+                } else {
+                    "Removed from pinned"
+                });
             }
         }
         ContextAction::UnpinFromSidebar(idx) => {
@@ -2388,7 +2493,8 @@ fn handle_key_down(ctrl: &mut WindowController, hwnd: HWND, vk: u16) -> bool {
                 InputMode::Rename(from) => match snappy_shell::rename_item(&from, &value) {
                     Ok(to) => {
                         ctrl.state.push_undo(UndoOp::Rename { from, to });
-                        ctrl.state.show_undo_toast(format!("Renamed to {}", value.trim()));
+                        ctrl.state
+                            .show_undo_toast(format!("Renamed to {}", value.trim()));
                         ctrl.state.trigger_load_visible();
                     }
                     Err(e) => ctrl.state.show_toast(e),

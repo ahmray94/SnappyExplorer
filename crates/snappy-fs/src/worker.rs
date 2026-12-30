@@ -83,12 +83,8 @@ impl FsWorker {
 
                     if hwnd_val != 0 {
                         unsafe {
-                            let _ = PostMessageW(
-                                HWND(hwnd_val as *mut _),
-                                msg,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
+                            let _ =
+                                PostMessageW(HWND(hwnd_val as *mut _), msg, WPARAM(0), LPARAM(0));
                         }
                     }
                 }
