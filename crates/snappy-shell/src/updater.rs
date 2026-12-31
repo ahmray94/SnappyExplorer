@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
@@ -162,10 +163,44 @@ pub fn download_and_verify_msi(info: &UpdateInfo) -> Result<PathBuf, String> {
         .msi_url
         .as_ref()
         .ok_or_else(|| "Release does not include an .msi installer asset.".to_string())?;
-    let (host, path) =
-        split_https_url(msi_url).ok_or_else(|| format!("Unsupported download URL: {msi_url}"))?;
+    let tag = &info.tag;
+    if tag.is_empty()
+        || tag == "."
+        || tag == ".."
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+    {
+        return Err("Invalid release tag".to_string());
+    }
+    let release_path = format!("/ahmray94/SnappyExplorer/releases/download/{tag}/");
+    let filename = msi_url
+        .strip_prefix(&format!("https://github.com{release_path}"))
+        .filter(|name| name.to_ascii_lowercase().ends_with(".msi"))
+        .filter(|name| {
+            name.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+        })
+        .ok_or_else(|| "Untrusted installer URL".to_string())?;
+    let manifest = winhttp_get_https(
+        "github.com",
+        &format!("{release_path}SHA256SUMS.txt"),
+        "",
+        256 * 1024,
+    )?;
+    let manifest = std::str::from_utf8(&manifest)
+        .map_err(|_| "Release checksum manifest is not UTF-8".to_string())?;
+    let expected = release_checksum(manifest, filename)?;
 
-    let bytes = winhttp_get_https(&host, &path, "", 128 * 1024 * 1024)?;
+    let bytes = winhttp_get_https(
+        "github.com",
+        &format!("{release_path}{filename}"),
+        "",
+        128 * 1024 * 1024,
+    )?;
+    if !format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(expected) {
+        return Err("Installer does not match the published SHA-256 checksum".to_string());
+    }
 
     // Verify Windows Installer OLE2 Compound File magic bytes (D0 CF 11 E0 A1 B1 1A E1).
     const OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -178,9 +213,15 @@ pub fn download_and_verify_msi(info: &UpdateInfo) -> Result<PathBuf, String> {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
         .collect();
-    let msi_path = std::env::temp_dir().join(format!("SnappyExplorer-update-{safe_tag}.msi"));
+    let msi_path = std::env::temp_dir().join(format!(
+        "SnappyExplorer-update-{safe_tag}-{}.msi",
+        std::process::id()
+    ));
     {
-        let mut f = std::fs::File::create(&msi_path)
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&msi_path)
             .map_err(|e| format!("Cannot save installer to temp folder: {e}"))?;
         f.write_all(&bytes)
             .map_err(|e| format!("Failed writing installer: {e}"))?;
@@ -208,18 +249,6 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<bool, String> {
         .map_err(|e| format!("Failed to launch msiexec: {e}"))?;
 
     Ok(true)
-}
-
-fn split_https_url(url: &str) -> Option<(String, String)> {
-    let rest = url.strip_prefix("https://")?;
-    let (host, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, "/"),
-    };
-    if host.is_empty() {
-        return None;
-    }
-    Some((host.to_string(), path.to_string()))
 }
 
 fn wide_z(s: &str) -> Vec<u16> {
@@ -475,4 +504,24 @@ mod tests {
             meta.len()
         );
     }
+}
+
+fn release_checksum<'a>(manifest: &'a str, filename: &str) -> Result<&'a str, String> {
+    let mut checksums = manifest
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| {
+            let (hash, name) = line.split_once("  ")?;
+            (name == filename).then_some(hash)
+        });
+    let hash = checksums
+        .next()
+        .ok_or_else(|| format!("No release checksum for {filename}"))?;
+    if checksums.next().is_some()
+        || hash.len() != 64
+        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(format!("Invalid release checksum for {filename}"));
+    }
+    Ok(hash)
 }

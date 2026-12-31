@@ -978,6 +978,7 @@ dependencies = [
 name = "snappy-shell"
 version = "1.2.1"
 dependencies = [
+ "sha2",
  "windows",
 ]
 

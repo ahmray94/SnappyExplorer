@@ -1,4 +1,5 @@
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,14 +9,14 @@ use snappy_core::{FileEntry, FileKind};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, INVALID_HANDLE_VALUE};
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Security::{RevertToSelf, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
-    PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ImpersonateNamedPipeClient,
+    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 
 use crate::mft::MultiVolumeIndex;
@@ -273,27 +274,25 @@ pub fn run_pipe_server(
         .is_ok()
     };
 
-    let mut sa = SECURITY_ATTRIBUTES {
+    let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: sd.0,
         bInheritHandle: false.into(),
     };
-    let sa_opt = if has_sd {
-        Some(&mut sa as *const SECURITY_ATTRIBUTES)
-    } else {
-        None
-    };
+    if !has_sd {
+        return Err("Could not configure index pipe access control".to_string());
+    }
 
     let hpipe: HANDLE = unsafe {
         CreateNamedPipeW(
             PCWSTR(wide_pipe.as_ptr()),
             PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
             PIPE_BUF_BYTES,
             PIPE_BUF_BYTES,
             0,
-            sa_opt,
+            Some(&sa as *const SECURITY_ATTRIBUTES),
         )
     };
     if has_sd && !sd.0.is_null() {
@@ -331,7 +330,20 @@ pub fn run_pipe_server(
         if got_req && read > 0 {
             let line = String::from_utf8_lossy(&req_buf[..read as usize]);
             let first = line.lines().next().unwrap_or("");
-            let response = handle_command(first, &index);
+            let response = if first.starts_with("QUERY\t") {
+                if unsafe { ImpersonateNamedPipeClient(hpipe) }.is_err() {
+                    "ERR\tcould not authorize index query\n".to_string()
+                } else {
+                    let response = handle_command(first, &index);
+                    if unsafe { RevertToSelf() }.is_err() {
+                        // Continuing with an unidentified security context is unsafe.
+                        std::process::abort();
+                    }
+                    response
+                }
+            } else {
+                handle_command(first, &index)
+            };
             let bytes = response.as_bytes();
             let mut offset = 0usize;
             while offset < bytes.len() {
@@ -388,7 +400,13 @@ fn handle_command(line: &str, index: &Arc<RwLock<MultiVolumeIndex>>) -> String {
             return "ERR\tindex lock poisoned\n".to_string();
         };
         match guard.search(root, &parsed_q, flat_only_files, show_hidden, max_results) {
-            Ok((matches, scanned, truncated)) => {
+            Ok((matches, _scanned, truncated)) => {
+                // Run filesystem checks using the client's Windows token. A denied
+                // or stale entry sends the entire query to the caller's normal walker.
+                if !can_list_matches(root, &matches) || truncated {
+                    return "ERR\tindex results require a filesystem walk\n".to_string();
+                }
+                let scanned = matches.len();
                 let mut out = format!(
                     "OK\t{scanned}\t{}\t{}\n",
                     if truncated { 1 } else { 0 },
@@ -406,6 +424,35 @@ fn handle_command(line: &str, index: &Arc<RwLock<MultiVolumeIndex>>) -> String {
     }
 
     "ERR\tunknown command\n".to_string()
+}
+
+fn can_list_matches(root: &Path, matches: &[(PathBuf, bool)]) -> bool {
+    if std::fs::read_dir(root).is_err() {
+        return false;
+    }
+
+    let mut directory_entries = HashMap::<PathBuf, HashSet<OsString>>::new();
+    for (path, _) in matches {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        if !directory_entries.contains_key(parent) {
+            let Ok(entries) = std::fs::read_dir(parent) else {
+                return false;
+            };
+            let Ok(names) = entries
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect()
+            else {
+                return false;
+            };
+            directory_entries.insert(parent.to_path_buf(), names);
+        }
+        if !directory_entries[parent].contains(name) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -456,11 +503,25 @@ mod tests {
             100,
         )
         .expect("query_pipe result");
-        assert!(scanned >= 2);
+        assert_eq!(scanned, entries.len());
         assert!(!truncated);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "alpha.rs");
         assert_eq!(entries[0].type_label, r".\nested");
+
+        std::fs::rename(&sub, root.join("renamed")).expect("move indexed directory");
+        let stale = query_pipe(
+            &pipe,
+            &root,
+            "ext:rs",
+            IndexMode::RecursiveSearch,
+            true,
+            100,
+        );
+        assert!(
+            stale.is_none(),
+            "stale results must fall back to the caller's walk"
+        );
 
         stop.store(true, Ordering::SeqCst);
         wake_pipe_server(&pipe);
