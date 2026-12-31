@@ -57,7 +57,7 @@ pub fn preview_pptx(path: &Path) -> Result<(String, String), String> {
 
     let mut slide_names: Vec<String> = (0..archive.len())
         .filter_map(|i| {
-            let name = archive.by_index(i).ok()?.name().to_string();
+            let name = archive.by_index(i).ok()?.name().ok()?.into_owned();
             if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
                 Some(name)
             } else {
@@ -253,7 +253,9 @@ pub fn preview_zip_listing(path: &Path) -> Result<(String, String), String> {
                     } else {
                         format_bytes(entry.size())
                     },
-                    entry.name()
+                    entry
+                        .name()
+                        .map_err(|e| format!("Invalid ZIP entry name: {e}"))?
                 ));
             }
         }

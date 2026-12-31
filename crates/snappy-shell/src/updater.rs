@@ -439,6 +439,26 @@ fn extract_json_string(haystack: &str, key: &str) -> Option<String> {
     None
 }
 
+fn release_checksum<'a>(manifest: &'a str, filename: &str) -> Result<&'a str, String> {
+    let mut checksums = manifest
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| {
+            let (hash, name) = line.split_once("  ")?;
+            (name == filename).then_some(hash)
+        });
+    let hash = checksums
+        .next()
+        .ok_or_else(|| format!("No release checksum for {filename}"))?;
+    if checksums.next().is_some()
+        || hash.len() != 64
+        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(format!("Invalid release checksum for {filename}"));
+    }
+    Ok(hash)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,24 +524,4 @@ mod tests {
             meta.len()
         );
     }
-}
-
-fn release_checksum<'a>(manifest: &'a str, filename: &str) -> Result<&'a str, String> {
-    let mut checksums = manifest
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .filter_map(|line| {
-            let (hash, name) = line.split_once("  ")?;
-            (name == filename).then_some(hash)
-        });
-    let hash = checksums
-        .next()
-        .ok_or_else(|| format!("No release checksum for {filename}"))?;
-    if checksums.next().is_some()
-        || hash.len() != 64
-        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err(format!("Invalid release checksum for {filename}"));
-    }
-    Ok(hash)
 }

@@ -4,6 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use snappy_core::{FileEntry, FileKind};
 use windows::core::PCWSTR;
@@ -11,12 +12,13 @@ use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, INVALID
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows::Win32::Security::{RevertToSelf, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE,
+    FILE_READ_DATA, FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ImpersonateNamedPipeClient,
-    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    PeekNamedPipe, WaitNamedPipeW, PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE,
 };
 
 use crate::mft::MultiVolumeIndex;
@@ -26,6 +28,12 @@ use crate::search::IndexMode;
 pub const INDEX_PIPE_NAME: &str = r"\\.\pipe\SnappyExplorerIndex";
 const SDDL_REVISION_1: u32 = 1;
 const PIPE_BUF_BYTES: u32 = 64 * 1024;
+const RESPONSE_END: &[u8] = b"\nEND\n";
+const PIPE_POLL: Duration = Duration::from_millis(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_millis(250);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
+// SYNCHRONIZE plus read/write data. No FILE_CREATE_PIPE_INSTANCE for clients.
+const CLIENT_ACCESS: u32 = 0x0010_0000 | FILE_READ_DATA.0 | FILE_WRITE_DATA.0;
 
 fn wide_z(s: &str) -> Vec<u16> {
     OsStr::new(s)
@@ -182,6 +190,9 @@ fn hydrate_entry(path: PathBuf, is_dir_hint: bool, root: &Path) -> Option<FileEn
 }
 
 fn send_pipe_request(pipe_name: &str, req: &str) -> Option<String> {
+    if req.len() > 4096 {
+        return None;
+    }
     let wide = wide_z(pipe_name);
     let handle = unsafe {
         if !WaitNamedPipeW(PCWSTR(wide.as_ptr()), 40).as_bool() {
@@ -189,7 +200,7 @@ fn send_pipe_request(pipe_name: &str, req: &str) -> Option<String> {
         }
         CreateFileW(
             PCWSTR(wide.as_ptr()),
-            FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
+            CLIENT_ACCESS,
             windows::Win32::Storage::FileSystem::FILE_SHARE_NONE,
             None,
             OPEN_EXISTING,
@@ -205,31 +216,44 @@ fn send_pipe_request(pipe_name: &str, req: &str) -> Option<String> {
     let mut written: u32 = 0;
     let write_ok =
         unsafe { WriteFile(handle, Some(req.as_bytes()), Some(&mut written), None).is_ok() };
-    if !write_ok {
+    if !write_ok || written as usize != req.len() {
         unsafe {
             let _ = CloseHandle(handle);
         }
         return None;
     }
 
-    let mut out = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 8192];
-    loop {
-        let mut read: u32 = 0;
-        let ok = unsafe { ReadFile(handle, Some(&mut chunk), Some(&mut read), None).is_ok() };
-        if !ok || read == 0 {
-            break;
-        }
-        out.extend_from_slice(&chunk[..read as usize]);
-        if out.len() > 8 * 1024 * 1024 {
-            break;
-        }
-    }
-
+    let response = read_pipe_frame(handle, RESPONSE_END, 8 * 1024 * 1024, RESPONSE_TIMEOUT);
     unsafe {
         let _ = CloseHandle(handle);
     }
-    String::from_utf8(out).ok()
+    String::from_utf8(response?).ok()
+}
+
+fn read_pipe_frame(handle: HANDLE, end: &[u8], limit: usize, timeout: Duration) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while Instant::now() < deadline {
+        let mut available = 0;
+        unsafe { PeekNamedPipe(handle, None, 0, None, Some(&mut available), None) }.ok()?;
+        if available == 0 {
+            std::thread::sleep(PIPE_POLL);
+            continue;
+        }
+        let count = chunk.len().min(available as usize);
+        let mut read = 0;
+        unsafe { ReadFile(handle, Some(&mut chunk[..count]), Some(&mut read), None) }.ok()?;
+        if read == 0 || out.len() + read as usize > limit {
+            return None;
+        }
+        out.extend_from_slice(&chunk[..read as usize]);
+        if out.ends_with(end) {
+            out.truncate(out.len() - end.len());
+            return Some(out);
+        }
+    }
+    None
 }
 
 /// Briefly connects to the pipe server so a blocking `ConnectNamedPipe` exits cleanly on stop.
@@ -238,7 +262,7 @@ pub fn wake_pipe_server(pipe_name: &str) {
     unsafe {
         if let Ok(h) = CreateFileW(
             PCWSTR(wide.as_ptr()),
-            FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
+            CLIENT_ACCESS,
             windows::Win32::Storage::FileSystem::FILE_SHARE_NONE,
             None,
             OPEN_EXISTING,
@@ -252,16 +276,14 @@ pub fn wake_pipe_server(pipe_name: &str) {
     }
 }
 
-/// Runs the blocking read-only Windows Named Pipe query server until `stop` becomes `true`.
-/// Uses SDDL `D:(A;;GRGW;;;AU)` so standard (non-elevated) authenticated users can query the
-/// elevated service cleanly without running the UI as Administrator.
+/// Runs the local read-only index service with bounded pipe reads and writes.
 pub fn run_pipe_server(
     pipe_name: &str,
     index: Arc<RwLock<MultiVolumeIndex>>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let wide_pipe = wide_z(pipe_name);
-    let sddl = wide_z("D:(A;;GRGW;;;AU)");
+    let sddl = wide_z("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x00100003;;;AU)");
 
     let mut sd = PSECURITY_DESCRIPTOR::default();
     let has_sd = unsafe {
@@ -286,8 +308,8 @@ pub fn run_pipe_server(
     let hpipe: HANDLE = unsafe {
         CreateNamedPipeW(
             PCWSTR(wide_pipe.as_ptr()),
-            PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
             PIPE_BUF_BYTES,
             PIPE_BUF_BYTES,
@@ -304,7 +326,6 @@ pub fn run_pipe_server(
         return Err(format!("CreateNamedPipeW failed for {pipe_name}"));
     }
 
-    let mut req_buf = [0u8; 4096];
     while !stop.load(Ordering::Relaxed) {
         let connected = unsafe { ConnectNamedPipe(hpipe, None) };
         if stop.load(Ordering::Relaxed) {
@@ -322,13 +343,12 @@ pub fn run_pipe_server(
                 .err()
                 .is_some_and(|e| e.code().0 as u32 == 0x8007_0217);
         if !err_ok {
+            std::thread::sleep(PIPE_POLL);
             continue;
         }
 
-        let mut read: u32 = 0;
-        let got_req = unsafe { ReadFile(hpipe, Some(&mut req_buf), Some(&mut read), None).is_ok() };
-        if got_req && read > 0 {
-            let line = String::from_utf8_lossy(&req_buf[..read as usize]);
+        if let Some(request) = read_pipe_frame(hpipe, b"\n", 4096, REQUEST_TIMEOUT) {
+            let line = String::from_utf8_lossy(&request);
             let first = line.lines().next().unwrap_or("");
             let response = if first.starts_with("QUERY\t") {
                 if unsafe { ImpersonateNamedPipeClient(hpipe) }.is_err() {
@@ -344,20 +364,32 @@ pub fn run_pipe_server(
             } else {
                 handle_command(first, &index)
             };
-            let bytes = response.as_bytes();
-            let mut offset = 0usize;
-            while offset < bytes.len() {
-                let mut written: u32 = 0;
-                if unsafe {
-                    WriteFile(hpipe, Some(&bytes[offset..]), Some(&mut written), None).is_err()
-                } || written == 0
+            let mut bytes = response.into_bytes();
+            bytes.extend_from_slice(RESPONSE_END);
+            let deadline = Instant::now() + RESPONSE_TIMEOUT;
+            let mut offset = 0;
+            while offset < bytes.len() && Instant::now() < deadline && !stop.load(Ordering::Relaxed)
+            {
+                let mut written = 0;
+                if unsafe { WriteFile(hpipe, Some(&bytes[offset..]), Some(&mut written), None) }
+                    .is_err()
                 {
                     break;
                 }
                 offset += written as usize;
+                if written == 0 {
+                    std::thread::sleep(PIPE_POLL);
+                }
             }
-            unsafe {
-                let _ = FlushFileBuffers(hpipe);
+            // Keep the instance connected until the client consumes the frame and closes.
+            while offset == bytes.len()
+                && Instant::now() < deadline
+                && !stop.load(Ordering::Relaxed)
+            {
+                if unsafe { PeekNamedPipe(hpipe, None, 0, None, None, None) }.is_err() {
+                    break;
+                }
+                std::thread::sleep(PIPE_POLL);
             }
         }
         unsafe {
@@ -436,7 +468,9 @@ fn can_list_matches(root: &Path, matches: &[(PathBuf, bool)]) -> bool {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return false;
         };
-        if !directory_entries.contains_key(parent) {
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            directory_entries.entry(parent.to_path_buf())
+        {
             let Ok(entries) = std::fs::read_dir(parent) else {
                 return false;
             };
@@ -446,7 +480,7 @@ fn can_list_matches(root: &Path, matches: &[(PathBuf, bool)]) -> bool {
             else {
                 return false;
             };
-            directory_entries.insert(parent.to_path_buf(), names);
+            entry.insert(names);
         }
         if !directory_entries[parent].contains(name) {
             return false;

@@ -309,7 +309,7 @@ pub fn preview_epub(path: &Path) -> Result<(String, String), String> {
 
     let mut chapters: Vec<String> = (0..archive.len())
         .filter_map(|i| {
-            let name = archive.by_index(i).ok()?.name().to_string();
+            let name = archive.by_index(i).ok()?.name().ok()?.into_owned();
             let low = name.to_ascii_lowercase();
             if low.ends_with(".xhtml") || low.ends_with(".html") || low.ends_with(".htm") {
                 Some(name)

@@ -143,7 +143,11 @@ fn collect_zip_entries(archive_path: &Path) -> Result<Vec<RawArchiveItem>, Strin
         let Ok(entry) = zip.by_index_raw(i) else {
             continue;
         };
-        let (posix_path, is_dir_suffix) = normalize_inner_entry(entry.name());
+        let (posix_path, is_dir_suffix) = normalize_inner_entry(
+            &entry
+                .name()
+                .map_err(|e| format!("Invalid ZIP entry name: {e}"))?,
+        );
         if posix_path.is_empty() {
             continue;
         }
@@ -331,7 +335,11 @@ pub fn read_archive_entry_bytes(
             let mut target_idx = None;
             for i in 0..zip.len() {
                 if let Ok(entry) = zip.by_index_raw(i) {
-                    let (norm, _) = normalize_inner_entry(entry.name());
+                    let (norm, _) = normalize_inner_entry(
+                        &entry
+                            .name()
+                            .map_err(|e| format!("Invalid ZIP entry name: {e}"))?,
+                    );
                     if norm == inner {
                         if entry.is_dir() {
                             return Err(
@@ -411,7 +419,24 @@ pub fn safe_join_dest(dest_dir: &Path, entry_posix: &str) -> Result<PathBuf, Str
             Component::Normal(seg) => {
                 // Reject Windows drive-letter smuggling like "C:".
                 let s = seg.to_string_lossy();
-                if s.contains(':') {
+                let stem = s.split('.').next().unwrap_or_default().to_ascii_uppercase();
+                let numbered_device = stem
+                    .strip_prefix("COM")
+                    .or_else(|| stem.strip_prefix("LPT"))
+                    .is_some_and(|suffix| {
+                        matches!(
+                            suffix,
+                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                        )
+                    });
+                if s.contains(':')
+                    || s.ends_with(['.', ' '])
+                    || numbered_device
+                    || matches!(
+                        stem.as_str(),
+                        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                    )
+                {
                     return Err(format!("Blocked unsafe archive path: {entry_posix}"));
                 }
                 out.push(seg);
@@ -425,6 +450,31 @@ pub fn safe_join_dest(dest_dir: &Path, entry_posix: &str) -> Result<PathBuf, Str
     Ok(out)
 }
 
+fn ensure_extract_directory(path: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.is_dir() && meta.file_attributes() & REPARSE_POINT == 0 => {}
+            Ok(_) => {
+                return Err(format!(
+                    "Unsafe extraction directory: {}",
+                    ancestor.display()
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(ancestor)
+                    .map_err(|e| format!("Cannot create directory {}: {e}", ancestor.display()))?;
+            }
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", ancestor.display())),
+        }
+    }
+    Ok(())
+}
+
 /// Extracts all entries (or those matching `inner_prefix`) from `.zip`, `.tar`, or `.tar.gz`/`.tgz`.
 /// Rejects path-traversal ("zip-slip") entries cleanly. Returns number of files extracted.
 pub fn extract_archive(
@@ -434,8 +484,7 @@ pub fn extract_archive(
 ) -> Result<usize, String> {
     let fmt = ArchiveFormat::from_path(archive_path)
         .ok_or_else(|| format!("Unsupported archive format: {}", archive_path.display()))?;
-    std::fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Cannot create destination {}: {e}", dest_dir.display()))?;
+    ensure_extract_directory(dest_dir)?;
 
     let prefix_norm = inner_prefix
         .map(|p| p.replace('\\', "/").trim_matches('/').to_string())
@@ -473,7 +522,11 @@ fn extract_zip(
         let mut entry = zip
             .by_index(i)
             .map_err(|e| format!("Cannot read ZIP entry #{i}: {e}"))?;
-        let (norm, is_dir_suffix) = normalize_inner_entry(entry.name());
+        let (norm, is_dir_suffix) = normalize_inner_entry(
+            &entry
+                .name()
+                .map_err(|e| format!("Invalid ZIP entry name: {e}"))?,
+        );
         if norm.is_empty() {
             continue;
         }
@@ -485,14 +538,12 @@ fn extract_zip(
         }
         let target = safe_join_dest(dest_dir, rel)?;
         if entry.is_dir() || is_dir_suffix {
-            std::fs::create_dir_all(&target)
-                .map_err(|e| format!("Cannot create dir {}: {e}", target.display()))?;
+            ensure_extract_directory(&target)?;
         } else {
             if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Cannot create parent {}: {e}", parent.display()))?;
+                ensure_extract_directory(parent)?;
             }
-            let mut out = File::create(&target)
+            let mut out = File::create_new(&target)
                 .map_err(|e| format!("Cannot create file {}: {e}", target.display()))?;
             std::io::copy(&mut entry, &mut out)
                 .map_err(|e| format!("Failed extracting {}: {e}", target.display()))?;
@@ -526,14 +577,12 @@ fn extract_tar(
         }
         let target = safe_join_dest(dest_dir, rel)?;
         if info.is_dir || is_dir_suffix {
-            std::fs::create_dir_all(&target)
-                .map_err(|e| format!("Cannot create dir {}: {e}", target.display()))?;
+            ensure_extract_directory(&target)?;
         } else if info.is_file {
             if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Cannot create parent {}: {e}", parent.display()))?;
+                ensure_extract_directory(parent)?;
             }
-            let mut out = File::create(&target)
+            let mut out = File::create_new(&target)
                 .map_err(|e| format!("Cannot create file {}: {e}", target.display()))?;
             std::io::copy(entry_r, &mut out)
                 .map_err(|e| format!("Failed extracting {}: {e}", target.display()))?;

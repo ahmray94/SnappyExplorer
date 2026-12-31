@@ -93,7 +93,15 @@ pub fn inspect_git_dir(dir: &Path) -> GitDirStatus {
     let mut badges: HashMap<String, GitBadge> = HashMap::new();
 
     if let Ok(output) = Command::new("git")
-        .args(["status", "--porcelain=v1", "-uall"])
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=NUL",
+            "status",
+            "--porcelain=v1",
+            "-uall",
+        ])
         .current_dir(&repo_root)
         .creation_flags(CREATE_NO_WINDOW)
         .output()

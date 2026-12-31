@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -375,7 +377,7 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
 
     // Expand sources into flat (src_file, dest_file) pairs + directories to create.
     let mut file_tasks: Vec<(PathBuf, PathBuf, u64)> = Vec::new();
-    let mut empty_dirs: Vec<PathBuf> = Vec::new();
+    let mut directories: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut total_bytes: u64 = 0;
 
     for src in &sources {
@@ -398,7 +400,7 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
                 src,
                 &target_root,
                 &mut file_tasks,
-                &mut empty_dirs,
+                &mut directories,
                 &mut total_bytes,
             );
         } else if let Ok(meta) = fs::metadata(src) {
@@ -426,7 +428,7 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
         );
         return;
     }
-    for d in &empty_dirs {
+    for (_, d) in &directories {
         let _ = fs::create_dir_all(d);
     }
 
@@ -547,18 +549,20 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
             continue;
         }
 
-        let res = copy_file_chunked(
-            shared,
-            notify,
-            &mut last_notify,
-            job_id,
-            &src,
-            &dest,
-            &mut bytes_done,
-            files_done,
-            started,
-            verify_blake3,
-        );
+        let res = stage_transfer(&dest, |temp| {
+            copy_file_chunked(
+                shared,
+                notify,
+                &mut last_notify,
+                job_id,
+                &src,
+                temp,
+                &mut bytes_done,
+                files_done,
+                started,
+                verify_blake3,
+            )
+        });
 
         match res {
             Ok(Some(verified)) => {
@@ -589,8 +593,6 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
                 );
             }
             Ok(None) => {
-                // Cancelled mid-file: remove partial destination file.
-                let _ = fs::remove_file(&dest);
                 finish_job(
                     shared,
                     notify,
@@ -611,11 +613,11 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
         }
     }
 
-    // Remove emptied source directories for Move operations.
+    // Only remove directories that are actually empty. Skipped or newly added files stay put.
     if kind == TransferKind::Move && failed_items.is_empty() {
-        for src in &sources {
-            if src.is_dir() {
-                let _ = fs::remove_dir_all(src);
+        for (source, target) in directories.iter().rev() {
+            if source != target {
+                let _ = fs::remove_dir(source);
             }
         }
     }
@@ -641,6 +643,28 @@ fn execute_job(shared: &Arc<(Mutex<SharedState>, Condvar)>, notify: &NotifyFn, j
     );
 }
 
+fn stage_transfer(
+    destination: &Path,
+    copy: impl FnOnce(&Path) -> Result<Option<bool>, String>,
+) -> Result<Option<bool>, String> {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let temporary =
+        destination.with_file_name(format!(".snappy-copy-{}-{id}.tmp", std::process::id()));
+    File::create_new(&temporary).map_err(|e| format!("Cannot stage transfer: {e}"))?;
+    let result = copy(&temporary).and_then(|copied| {
+        if copied == Some(true) {
+            fs::rename(&temporary, destination)
+                .map_err(|e| format!("Cannot commit transfer to {}: {e}", destination.display()))?;
+        }
+        Ok(copied)
+    });
+    if !matches!(result, Ok(Some(true))) {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
 #[allow(clippy::too_many_arguments)]
 fn copy_file_chunked(
     shared: &Arc<(Mutex<SharedState>, Condvar)>,
@@ -655,8 +679,10 @@ fn copy_file_chunked(
     verify_blake3: bool,
 ) -> Result<Option<bool>, String> {
     let mut reader = File::open(src).map_err(|e| format!("Cannot open {}: {e}", src.display()))?;
-    let mut writer =
-        File::create(dest).map_err(|e| format!("Cannot create {}: {e}", dest.display()))?;
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .open(dest)
+        .map_err(|e| format!("Cannot open temporary copy {}: {e}", dest.display()))?;
     let mut hasher = if verify_blake3 {
         Some(blake3::Hasher::new())
     } else {
@@ -749,19 +775,25 @@ fn collect_dir_tasks(
     src_dir: &Path,
     dest_dir: &Path,
     files: &mut Vec<(PathBuf, PathBuf, u64)>,
-    dirs: &mut Vec<PathBuf>,
+    dirs: &mut Vec<(PathBuf, PathBuf)>,
     total_bytes: &mut u64,
 ) {
-    dirs.push(dest_dir.to_path_buf());
+    dirs.push((src_dir.to_path_buf(), dest_dir.to_path_buf()));
     let Ok(rd) = fs::read_dir(src_dir) else {
         return;
     };
     for item in rd.flatten() {
         let path = item.path();
         let target = dest_dir.join(item.file_name());
-        if path.is_dir() {
+        let Ok(meta) = item.metadata() else {
+            continue;
+        };
+        if meta.file_attributes() & 0x400 != 0 {
+            continue;
+        }
+        if meta.is_dir() {
             collect_dir_tasks(&path, &target, files, dirs, total_bytes);
-        } else if let Ok(meta) = item.metadata() {
+        } else if meta.is_file() {
             *total_bytes = total_bytes.saturating_add(meta.len());
             files.push((path, target, meta.len()));
         }
@@ -1068,6 +1100,33 @@ mod tests {
         assert_eq!(fs::read_to_string(&dfile).expect("still old"), "old");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn moving_a_directory_preserves_skipped_files() {
+        let base = temp_dir("move_skip");
+        let src = base.join("source");
+        let dst = base.join("destination");
+        fs::create_dir_all(&src).expect("source directory");
+        fs::create_dir_all(dst.join("source")).expect("destination directory");
+        fs::write(src.join("notes.txt"), b"source notes").expect("source file");
+        fs::write(dst.join("source/notes.txt"), b"existing notes").expect("destination file");
+        let worker = TransferWorker::spawn(|| {});
+        let id = worker.enqueue(vec![src.clone()], dst.clone(), TransferKind::Move, false);
+        for _ in 0..100 {
+            if worker.active_conflict().is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(worker.active_conflict().is_some());
+        worker.resolve_conflict(id, ConflictResolution::Skip, true);
+        assert_eq!(wait_done(&worker, id).status, TransferStatus::Completed);
+        assert_eq!(fs::read(src.join("notes.txt")).unwrap(), b"source notes");
+        assert_eq!(
+            fs::read(dst.join("source/notes.txt")).unwrap(),
+            b"existing notes"
+        );
     }
 
     #[test]
